@@ -114,6 +114,9 @@ export function PropertyPanel({ widget, widgets, layoutMode, onUpdateProps, onUp
   const typeInfo = WIDGET_TYPES.find(t => t.type === widget.type);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const p = widget.props as Record<string, any>;
+  // Fixed resolution screens and widgets inside a container are sized in pixels;
+  // other widgets on a grid screen are sized in columns (max 12) and rows.
+  const isPixelSized = isAbsolute || !!widget.parentId;
 
   const setProp = (key: string, value: unknown) => {
     onUpdateProps(widget.id, { [key]: value });
@@ -790,23 +793,23 @@ export function PropertyPanel({ widget, widgets, layoutMode, onUpdateProps, onUp
         {/* Position & Size */}
         <Section title="Position & Size">
           <div className="grid grid-cols-2 gap-2">
-            <Field label={isAbsolute ? 'X (px)' : 'X (col)'}>
+            <Field label={isPixelSized ? 'X (px)' : 'X (col)'}>
               <input type="number" value={widget.x} onChange={e => onUpdateWidget(widget.id, { x: Number(e.target.value) })}
                 className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white" min={0} />
             </Field>
-            <Field label={isAbsolute ? 'Y (px)' : 'Y (row)'}>
+            <Field label={isPixelSized ? 'Y (px)' : 'Y (row)'}>
               <input type="number" value={widget.y} onChange={e => onUpdateWidget(widget.id, { y: Number(e.target.value) })}
                 className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white" min={0} />
             </Field>
-            <Field label={isAbsolute ? 'Width (px)' : 'Width'}>
+            <Field label={isPixelSized ? 'Width (px)' : 'Width'}>
               <input type="number" value={widget.w} onChange={e => onUpdateWidget(widget.id, { w: Number(e.target.value) })}
                 className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white"
-                min={isAbsolute ? 40 : 1} max={isAbsolute ? undefined : 12} />
+                min={isPixelSized ? 40 : 1} max={isPixelSized ? undefined : 12} />
             </Field>
-            <Field label={isAbsolute ? 'Height (px)' : 'Height'}>
+            <Field label={isPixelSized ? 'Height (px)' : 'Height'}>
               <input type="number" value={widget.h} onChange={e => onUpdateWidget(widget.id, { h: Number(e.target.value) })}
                 className="w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs text-white"
-                min={isAbsolute ? 40 : 1} />
+                min={isPixelSized ? 40 : 1} />
             </Field>
           </div>
         </Section>
