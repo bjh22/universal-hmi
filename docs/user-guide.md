@@ -189,20 +189,22 @@ Best for manually maintained tag lists or exporting/importing between HMI instan
 1. Go to **Settings** > **Tags** tab.
 2. Click **Import Tags**.
 3. Select the **HMI CSV** format.
-4. Upload a CSV file with these columns:
+4. Upload a CSV file. The easiest start is the file from **Export CSV** on the Tags tab, which has a column for every tag setting (display name, help text, data type, address, limits, trending, alarms, simulation, enum mapping, visibility rules and labels). Only `name` is required; a short file works too:
 
    ```
-   name,description,data_type,access_mode,engineering_units,min_value,max_value,address
+   name,display_name,data_type,access_mode,engineering_units,min_value,max_value,address
    Machine.Speed,Line speed,float,read_write,units/min,0,200,
    Machine.Running,Motor running,bool,read_write,,,
    Machine.Temperature,Seal temp,float,read,°C,0,300,
    ```
 
+   A blank cell leaves an existing tag's setting as it is. Labels are separated by `;`, and labels that don't exist yet are created. Built-in system tags (names starting with `$`) are not exported or imported.
+
 5. Review the preview table. Check/uncheck individual tags.
 6. Optionally assign a **data source**.
 7. If tags already exist, choose a **conflict resolution** strategy:
    - **Skip conflicts** — Keep existing tags unchanged.
-   - **Update conflicts** — Overwrite selected fields (display name, data type, address, etc.).
+   - **Update conflicts** — Overwrite the settings you tick under **Fields to update** (display name, data type, address, limits, alarms, visibility, labels and so on). All are ticked to start.
 8. Click **Import**. A summary shows how many tags were imported, updated, or skipped.
 
 ### Method 2: CODESYS XML Import
