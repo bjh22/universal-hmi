@@ -28,6 +28,7 @@ import { PropertyPanel } from '../components/designer/PropertyPanel';
 import { EditorToolbar } from '../components/designer/EditorToolbar';
 import { SaveConfirmDialog } from '../components/designer/SaveConfirmDialog';
 import { DesignCanvas } from '../components/designer/DesignCanvas';
+import type { DesignCanvasHandle } from '../components/designer/DesignCanvas';
 import { useDesignMode, generateWidgetId } from '../hooks/useDesignMode';
 import type { WidgetTypeInfo } from '../components/designer/WidgetPalette';
 import { RESOLUTION_PRESETS, findPreset, computeCanvasDimensions } from '../components/designer/resolutionPresets';
@@ -277,6 +278,53 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
     dm.select(widget.id);
     if (isAbs) setAbsPlacementOffset(prev => prev + 20);
   }, [dm, absPlacementOffset, screenResolution]);
+
+  // Drag a widget from the palette onto the canvas or into a container.
+  // The canvas works out where it lands; nothing is added when it is let go
+  // outside the canvas.
+  const designCanvasRef = useRef<DesignCanvasHandle>(null);
+  const paletteDropSize = useCallback((typeInfo: WidgetTypeInfo) => {
+    const isAbs = dm.layoutMode === 'absolute';
+    const scaled = isAbs && screenResolution ? getScaledDefaults(typeInfo, screenResolution.width) : null;
+    return {
+      isContainer: typeInfo.type === 'container',
+      wPx: scaled?.absW ?? typeInfo.defaultAbsW,
+      hPx: scaled?.absH ?? typeInfo.defaultAbsH,
+      wCols: typeInfo.defaultW,
+      hRows: typeInfo.defaultH,
+    };
+  }, [dm.layoutMode, screenResolution]);
+
+  const handlePaletteDragMove = useCallback((typeInfo: WidgetTypeInfo, clientX: number, clientY: number) => {
+    designCanvasRef.current?.previewDrop(clientX, clientY, typeInfo.type === 'container');
+  }, []);
+
+  const handlePaletteDragEnd = useCallback(() => {
+    designCanvasRef.current?.clearDrop();
+  }, []);
+
+  const handlePaletteDrop = useCallback((typeInfo: WidgetTypeInfo, clientX: number, clientY: number) => {
+    const canvas = designCanvasRef.current;
+    if (!canvas) return;
+    canvas.clearDrop();
+    const spot = canvas.locateDrop(clientX, clientY, paletteDropSize(typeInfo));
+    if (!spot) return;
+    const props: Record<string, unknown> = { ...typeInfo.defaultProps };
+    if (spot.page !== undefined) props.page = spot.page;
+    const widget: Widget = {
+      id: generateWidgetId(),
+      type: typeInfo.type,
+      x: spot.x,
+      y: spot.y,
+      w: spot.w,
+      h: spot.h,
+      props,
+      ...(spot.parentId ? { parentId: spot.parentId } : {}),
+      ...(dm.layoutMode === 'absolute' ? { chrome: 'compact' as const } : {}),
+    };
+    dm.addWidget(widget);
+    dm.select(widget.id);
+  }, [dm, paletteDropSize]);
 
   // Create new screen
   const handleCreateScreen = useCallback(async () => {
@@ -530,10 +578,14 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
         <div className="flex flex-1 overflow-hidden">
           <WidgetPalette
             onAddWidget={handleAddWidget}
+            onDropWidget={handlePaletteDrop}
+            onDragWidgetMove={handlePaletteDragMove}
+            onDragWidgetEnd={handlePaletteDragEnd}
             collapsed={paletteCollapsed}
             onToggleCollapse={() => setPaletteCollapsed(!paletteCollapsed)}
           />
           <DesignCanvas
+            ref={designCanvasRef}
             widgets={dm.widgets}
             tagValues={tagValues}
             alarms={alarms}
@@ -548,6 +600,9 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
             onClearSelection={dm.clearSelection}
             onMoveWidget={dm.moveWidget}
             onResizeWidget={dm.resizeWidget}
+            onReparentWidget={dm.reparentWidget}
+            onBeginInteraction={dm.beginInteraction}
+            onEndInteraction={dm.endInteraction}
             onCopy={dm.copySelected}
             onCut={dm.cutSelected}
             onPaste={dm.paste}

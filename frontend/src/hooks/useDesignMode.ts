@@ -9,7 +9,7 @@
  * undo history before applying changes — the "single source of truth" pattern.
  */
 
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import type { Widget, LayoutMode } from '../types';
 
 export interface GridSettings {
@@ -55,6 +55,14 @@ export interface DesignModeState {
   deleteSelected: () => void;
   moveWidget: (id: string, x: number, y: number) => void;
   resizeWidget: (id: string, w: number, h: number) => void;
+  /** Put a widget into a container (parentId set) or take it out (parentId undefined),
+   *  at a new position (and optionally a new size and carousel page). */
+  reparentWidget: (id: string, parentId: string | undefined, place: ReparentPlacement) => void;
+
+  // Interactions: a drag or resize calls beginInteraction on press and endInteraction
+  // on release, so all the changes in between make a single undo step.
+  beginInteraction: () => void;
+  endInteraction: () => void;
 
   // Clipboard
   copySelected: () => void;
@@ -88,6 +96,15 @@ export interface DesignModeState {
 
   // Dirty flag
   markDirty: () => void;
+}
+
+export interface ReparentPlacement {
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  /** Carousel page (0-based) when the new parent is a carousel container. */
+  page?: number;
 }
 
 const DEFAULT_GRID: GridSettings = {
@@ -129,6 +146,10 @@ export function useDesignMode(): DesignModeState {
   const [undoStack, setUndoStack] = useState<HistoryEntry[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
 
+  // While a drag or resize is in progress, only the first change pushes an undo
+  // snapshot; the rest of the gesture folds into that one step.
+  const interactionRef = useRef<{ active: boolean; pushed: boolean }>({ active: false, pushed: false });
+
   // pushHistory saves a widget snapshot to the undo stack and clears the redo stack.
   // Redo is cleared because once you make a new change after undoing, the old
   // "future" no longer makes sense — this matches how undo/redo works in every editor.
@@ -144,8 +165,13 @@ export function useDesignMode(): DesignModeState {
   // stack before applying the change, then marks the screen as dirty (unsaved).
   // This guarantees that every change is undoable and that the save indicator is accurate.
   const commitWidgets = useCallback((updater: (prev: Widget[]) => Widget[], description: string) => {
+    // Decide now (not inside the updater, which React may run later) whether this
+    // change starts a new undo step.
+    const interaction = interactionRef.current;
+    const startsUndoStep = !interaction.active || !interaction.pushed;
+    if (interaction.active) interaction.pushed = true;
     setWidgets(prev => {
-      pushHistory(prev, description);
+      if (startsUndoStep) pushHistory(prev, description);
       const next = updater(prev);
       setDirty(true);
       return next;
@@ -227,14 +253,61 @@ export function useDesignMode(): DesignModeState {
       const dy = y - target.y;
       return prev.map(w => {
         if (w.id === id) return { ...w, x, y };
-        // Move children along with container
-        if (target.type === 'container' && w.parentId === id) {
+        // Move children along with the container on fixed resolution screens, where
+        // children are stored in canvas pixels. On grid screens children are stored
+        // relative to the container, so they already move with it.
+        if (layoutMode === 'absolute' && target.type === 'container' && w.parentId === id) {
           return { ...w, x: w.x + dx, y: w.y + dy };
         }
         return w;
       });
     }, 'Move widget');
+  }, [commitWidgets, lockedIds, layoutMode]);
+
+  const reparentWidget = useCallback((id: string, parentId: string | undefined, place: ReparentPlacement) => {
+    if (lockedIds.has(id)) return;
+    commitWidgets(prev => {
+      const target = prev.find(w => w.id === id);
+      if (!target) return prev;
+      // Containers stay at the top level (one level of nesting only).
+      if (parentId && target.type === 'container') return prev;
+      const parent = parentId ? prev.find(w => w.id === parentId) : undefined;
+      if (parentId && (!parent || parent.type !== 'container')) return prev;
+      const isCarousel = (parent?.props as Record<string, unknown> | undefined)?.containerMode === 'carousel';
+      const props = { ...target.props };
+      if (isCarousel) props.page = place.page ?? 0;
+      else delete props.page;
+      const updated: Widget = {
+        ...target,
+        parentId,
+        x: place.x,
+        y: place.y,
+        w: place.w ?? target.w,
+        h: place.h ?? target.h,
+        props,
+      };
+      const next = prev.map(w => (w.id === id ? updated : w));
+      // Widgets draw in array order. Keep a widget that joins a container in front
+      // of that container, or it would be hidden behind it.
+      if (parent) {
+        const childIdx = next.findIndex(w => w.id === id);
+        const parentIdx = next.findIndex(w => w.id === parent.id);
+        if (childIdx < parentIdx) {
+          next.splice(childIdx, 1);
+          next.push(updated);
+        }
+      }
+      return next;
+    }, parentId ? 'Move into container' : 'Move out of container');
   }, [commitWidgets, lockedIds]);
+
+  const beginInteraction = useCallback(() => {
+    interactionRef.current = { active: true, pushed: false };
+  }, []);
+
+  const endInteraction = useCallback(() => {
+    interactionRef.current = { active: false, pushed: false };
+  }, []);
 
   const resizeWidget = useCallback((id: string, w: number, h: number) => {
     if (lockedIds.has(id)) return;
@@ -433,6 +506,7 @@ export function useDesignMode(): DesignModeState {
     enterEditMode, exitEditMode,
     select, selectMultiple, selectAll, clearSelection,
     addWidget, updateWidget, updateWidgetProps, deleteSelected, moveWidget, resizeWidget,
+    reparentWidget, beginInteraction, endInteraction,
     copySelected, cutSelected, paste, duplicateSelected,
     bringToFront, sendToBack, bringForward, sendBackward,
     align, distribute,
@@ -446,6 +520,7 @@ export function useDesignMode(): DesignModeState {
     enterEditMode, exitEditMode,
     select, selectMultiple, selectAll, clearSelection,
     addWidget, updateWidget, updateWidgetProps, deleteSelected, moveWidget, resizeWidget,
+    reparentWidget, beginInteraction, endInteraction,
     copySelected, cutSelected, paste, duplicateSelected,
     bringToFront, sendToBack, bringForward, sendBackward,
     align, distribute,

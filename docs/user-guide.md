@@ -59,7 +59,7 @@ Screens are the main way to visualize and interact with your process — similar
 
 ### Adding Widgets
 
-1. In design mode, click a widget type in the **Widget Palette** on the left.
+1. In design mode, click a widget type in the **Widget Palette** on the left, or drag it onto the canvas (or into a container) and let go where you want it.
 2. The widget appears on the canvas and is immediately selected.
 3. Use the **Property Panel** on the right to:
    - **Bind a tag** — Click the tag picker dropdown and search for a tag name. The widget will display that tag's live value.
@@ -89,8 +89,10 @@ Screens are the main way to visualize and interact with your process — similar
 
 ### Moving, Resizing, and Arranging Widgets
 
-- **Move**: Click and drag a widget to reposition it. Snap-to-grid keeps things aligned.
-- **Resize**: Drag a corner or edge handle to resize.
+- **Move**: Click and drag a widget to reposition it. Snap-to-grid keeps things aligned. Each drag is one undo step.
+- **Move into or out of a container**: Drag a widget over a container until the container's outline turns green and dashed, then let go to put the widget inside it, where you dropped it. On a carousel container it goes on the page that is showing. Drag a widget out of its container and drop it on the canvas to take it out. Containers can't go inside other containers.
+- **Resize**: Drag the corner handle to resize.
+- **Touch and pen**: Moving, resizing and dragging from the palette also work with a finger or a pen. On empty canvas, a finger scrolls instead of drawing a selection box.
 - **Multi-select**: Click empty canvas space and drag a marquee, or hold **Shift** and click multiple widgets.
 - **Align**: Select multiple widgets, right-click, and choose alignment options (left, right, top, bottom, center).
 - **Distribute**: Select 3+ widgets and distribute spacing evenly (horizontal or vertical).
