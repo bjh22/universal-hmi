@@ -168,7 +168,13 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
             setCollapsedContainerIds(collapsed);
           } catch { setRuntimeWidgets([]); }
         })
-        .catch(() => {
+        .catch((err) => {
+          // The screen doesn't exist (e.g. it belonged to the project that was
+          // just closed) — fall back to the default screen of the open project.
+          if (err instanceof Error && err.message === 'Screen not found') {
+            navigate('/', { replace: true });
+            return;
+          }
           setActiveScreen(null);
           setRuntimeWidgets([]);
         });

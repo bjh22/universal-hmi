@@ -113,7 +113,13 @@ export default function App() {
     }).catch(() => {});
   }, []);
 
+  // Bumped every time a project is opened or loaded. Pages are keyed on it so
+  // they remount and re-fetch their data (screens, tags, jobs) instead of
+  // showing the previous project's data until a page refresh.
+  const [projectVersion, setProjectVersion] = useState(0);
+
   const handleProjectChanged = useCallback(() => {
+    setProjectVersion(v => v + 1);
     refreshActiveProject();
     refreshTags();
     // Load custom themes first so they're available when applyTheme runs
@@ -246,18 +252,21 @@ export default function App() {
               {/* Suspense wraps lazy-loaded pages. While a page's code is downloading,
                   React shows the <PageLoader /> fallback instead of a blank screen. */}
               <Suspense fallback={<PageLoader />}>
+                {/* Pages are keyed on projectVersion so they reload after a project is
+                    opened. ProjectsPage is left out: it refreshes itself and shows a
+                    confirmation message that a remount would clear. */}
                 <Routes>
-                  <Route path="/" element={<DashboardPage tagValues={tagValues} alarms={alarms} userRole={auth.user?.role} tagVisibilityMap={tagVisibilityMap} />} />
-                  <Route path="/screen/:slug" element={<DashboardPage tagValues={tagValues} alarms={alarms} userRole={auth.user?.role} tagVisibilityMap={tagVisibilityMap} />} />
-                  <Route path="/alarms" element={<AlarmsPage realtimeAlarms={alarms} />} />
-                  <Route path="/trends" element={<TrendsPage />} />
-                  <Route path="/jobs" element={<JobsPage user={auth.user} tagVisibilityMap={tagVisibilityMap} tagValues={tagValues} />} />
-                  <Route path="/reports" element={<ReportsPage />} />
+                  <Route path="/" element={<DashboardPage key={projectVersion} tagValues={tagValues} alarms={alarms} userRole={auth.user?.role} tagVisibilityMap={tagVisibilityMap} />} />
+                  <Route path="/screen/:slug" element={<DashboardPage key={projectVersion} tagValues={tagValues} alarms={alarms} userRole={auth.user?.role} tagVisibilityMap={tagVisibilityMap} />} />
+                  <Route path="/alarms" element={<AlarmsPage key={projectVersion} realtimeAlarms={alarms} />} />
+                  <Route path="/trends" element={<TrendsPage key={projectVersion} />} />
+                  <Route path="/jobs" element={<JobsPage key={projectVersion} user={auth.user} tagVisibilityMap={tagVisibilityMap} tagValues={tagValues} />} />
+                  <Route path="/reports" element={<ReportsPage key={projectVersion} />} />
                   <Route path="/projects" element={<ProjectsPage user={auth.user} onProjectChanged={handleProjectChanged} />} />
-                  <Route path="/settings" element={<SettingsPage user={auth.user} tagValues={tagValues} onTagsChanged={refreshTags} />} />
-                  <Route path="/factory-config" element={<FactoryConfigPage user={auth.user} tagValues={tagValues} tagVisibilityMap={tagVisibilityMap} />} />
-                  <Route path="/service" element={<ServicePage user={auth.user} tagValues={tagValues} tagVisibilityMap={tagVisibilityMap} />} />
-                  <Route path="/support" element={<SupportPage user={auth.user} tagValues={tagValues} alarms={alarms} userRole={auth.user?.role} tagVisibilityMap={tagVisibilityMap} datasourceStatuses={datasourceStatuses} />} />
+                  <Route path="/settings" element={<SettingsPage key={projectVersion} user={auth.user} tagValues={tagValues} onTagsChanged={refreshTags} />} />
+                  <Route path="/factory-config" element={<FactoryConfigPage key={projectVersion} user={auth.user} tagValues={tagValues} tagVisibilityMap={tagVisibilityMap} />} />
+                  <Route path="/service" element={<ServicePage key={projectVersion} user={auth.user} tagValues={tagValues} tagVisibilityMap={tagVisibilityMap} />} />
+                  <Route path="/support" element={<SupportPage key={projectVersion} user={auth.user} tagValues={tagValues} alarms={alarms} userRole={auth.user?.role} tagVisibilityMap={tagVisibilityMap} datasourceStatuses={datasourceStatuses} />} />
                 </Routes>
               </Suspense>
             </AppShell>
