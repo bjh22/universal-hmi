@@ -8,10 +8,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.api.deps import get_current_user
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.user import User
 from app.services.log_service import log_handler
 
-router = APIRouter(prefix="/api/logs", tags=["logs"])
+router = APIRouter(prefix="/api/logs", tags=["logs"], route_class=CommitBeforeResponseRoute)
 
 
 class LogEntryResponse(BaseModel):

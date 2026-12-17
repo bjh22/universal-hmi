@@ -6,11 +6,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.app_setting import AppSetting
 from app.models.user import User, UserRole
 from app.api.deps import require_role
 
-router = APIRouter(prefix="/api/service/config", tags=["service-config"])
+router = APIRouter(prefix="/api/service/config", tags=["service-config"], route_class=CommitBeforeResponseRoute)
 
 _KEY = "service.config"
 

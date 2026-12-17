@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.audit import AuditAction
 from app.models.user import User, UserRole
@@ -18,7 +19,7 @@ from app.services.audit_service import log_audit
 
 # APIRouter groups related endpoints together. The prefix means all routes
 # defined here will start with /api/auth (e.g., /api/auth/login).
-router = APIRouter(prefix="/api/auth", tags=["auth"])
+router = APIRouter(prefix="/api/auth", tags=["auth"], route_class=CommitBeforeResponseRoute)
 
 
 # --- Pydantic models for request/response validation ---

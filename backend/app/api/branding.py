@@ -12,10 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.app_setting import AppSetting
 from app.models.user import UserRole
 
-router = APIRouter(prefix="/api/branding", tags=["branding"])
+router = APIRouter(prefix="/api/branding", tags=["branding"], route_class=CommitBeforeResponseRoute)
 
 DEFAULT_SITE_TITLE = "Industrial HMI"
 DEFAULT_NAV_TITLE = "HMI"

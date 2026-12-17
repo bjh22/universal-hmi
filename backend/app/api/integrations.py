@@ -11,10 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.integration import Integration, IntegrationStatus
 from app.models.user import User, UserRole
 
-router = APIRouter(prefix="/api/integrations", tags=["integrations"])
+router = APIRouter(prefix="/api/integrations", tags=["integrations"], route_class=CommitBeforeResponseRoute)
 
 
 class IntegrationCreate(BaseModel):

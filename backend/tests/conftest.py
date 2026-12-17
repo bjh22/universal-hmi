@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from starlette.requests import HTTPConnection
 
 from app.core.database import Base
 from app.core.security import create_access_token, hash_password
@@ -124,8 +125,10 @@ async def test_client(db_engine, seeded_db):
 
     session_factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
 
-    async def override_get_db():
+    async def override_get_db(connection: HTTPConnection):
         async with session_factory() as session:
+            # Same as get_db: lets CommitBeforeResponseRoute commit before the response.
+            connection.state.db_session = session
             try:
                 yield session
                 await session.commit()

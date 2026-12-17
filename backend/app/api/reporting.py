@@ -6,13 +6,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.downtime_annotation import DowntimeAnnotation
 from app.models.user import User, UserRole
 from app.api.deps import require_role
 from app.api.production_settings import load_production_settings
 from app.services import reporting_service
 
-router = APIRouter(prefix="/api/reporting", tags=["reporting"])
+router = APIRouter(prefix="/api/reporting", tags=["reporting"], route_class=CommitBeforeResponseRoute)
 
 
 def _parse_iso(value: str) -> datetime:

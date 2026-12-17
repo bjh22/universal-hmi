@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.audit import AuditAction
 from app.models.job import Job, JobHistory
 from app.models.user import User, UserRole
@@ -14,7 +15,7 @@ from app.services.audit_service import log_audit
 from app.services.tag_engine import tag_engine
 from app.utils import iso_z
 
-router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+router = APIRouter(prefix="/api/jobs", tags=["jobs"], route_class=CommitBeforeResponseRoute)
 
 
 class JobCreate(BaseModel):
