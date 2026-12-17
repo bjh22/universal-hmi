@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback } from 'react';
 import { Save } from 'lucide-react';
 import { api } from '../../lib/api';
 import { TouchTextInput } from '../widgets/TouchTextInput';
+import { TagSelect } from './TagSelect';
+import { tagLabel } from '../../lib/tagSearch';
 import type { Tag, ProductionSettings as ProductionSettingsType } from '../../types';
 
 const inputCls = 'w-full bg-slate-700 border border-slate-600 rounded-md px-3 py-2 text-sm text-slate-200 outline-none focus:border-blue-500';
@@ -30,7 +32,8 @@ export function ProductionSettingsTab() {
 
   const intTags = tags.filter(t => t.data_type === 'int' || t.data_type === 'float');
   const boolTags = tags.filter(t => t.data_type === 'bool');
-  const alarmTags = tags.filter(t => t.alarm_enabled);
+  // Sorted by the name people see, so the checkbox lists read in display-name order (#205)
+  const alarmTags = tags.filter(t => t.alarm_enabled).sort((a, b) => tagLabel(a).localeCompare(tagLabel(b)));
 
   const handleSave = useCallback(async () => {
     setSaving(true);
@@ -64,16 +67,14 @@ export function ProductionSettingsTab() {
         <p className="text-xs text-slate-400 mb-2">
           A boolean tag that indicates the machine is actively cycling. When true, the machine is counted as running (uptime).
         </p>
-        <select
-          value={settings.cycling_tag || ''}
-          onChange={e => setSettings({ ...settings, cycling_tag: e.target.value || null })}
+        <TagSelect
+          value={settings.cycling_tag}
+          onChange={v => setSettings({ ...settings, cycling_tag: v })}
+          tags={boolTags}
+          noneLabel="None (uptime = total - downtime)"
+          label="Cycling Tag"
           className={inputCls}
-        >
-          <option value="">None (uptime = total - downtime)</option>
-          {boolTags.map(t => (
-            <option key={t.id} value={t.name}>{t.name}{t.display_name ? ` — ${t.display_name}` : ''}</option>
-          ))}
-        </select>
+        />
       </div>
 
       {/* Good Count Tag */}
@@ -82,16 +83,14 @@ export function ProductionSettingsTab() {
         <p className="text-xs text-slate-400 mb-2">
           A counter tag from the PLC. The system computes the delta over the reporting timeframe to determine production count.
         </p>
-        <select
-          value={settings.good_count_tag || ''}
-          onChange={e => setSettings({ ...settings, good_count_tag: e.target.value || null })}
+        <TagSelect
+          value={settings.good_count_tag}
+          onChange={v => setSettings({ ...settings, good_count_tag: v })}
+          tags={intTags}
+          noneLabel="None"
+          label="Good Count Tag"
           className={inputCls}
-        >
-          <option value="">None</option>
-          {intTags.map(t => (
-            <option key={t.id} value={t.name}>{t.name}{t.display_name ? ` — ${t.display_name}` : ''}</option>
-          ))}
-        </select>
+        />
       </div>
 
       {/* Target Rate */}
@@ -141,8 +140,8 @@ export function ProductionSettingsTab() {
                     })}
                     className="rounded border-slate-600"
                   />
-                  <span className="text-slate-200 font-mono text-xs">{t.name}</span>
-                  {t.display_name && <span className="text-slate-400 text-xs">— {t.display_name}</span>}
+                  <span className="text-slate-200">{tagLabel(t)}</span>
+                  {t.display_name && <span className="text-slate-500 font-mono text-xs">{t.name}</span>}
                 </label>
               ))}
             </div>
@@ -179,8 +178,8 @@ export function ProductionSettingsTab() {
                     })}
                     className="rounded border-slate-600"
                   />
-                  <span className="text-slate-200 font-mono text-xs">{t.name}</span>
-                  {t.display_name && <span className="text-slate-400 text-xs">— {t.display_name}</span>}
+                  <span className="text-slate-200">{tagLabel(t)}</span>
+                  {t.display_name && <span className="text-slate-500 font-mono text-xs">{t.name}</span>}
                 </label>
               ))}
             </div>
@@ -201,16 +200,14 @@ export function ProductionSettingsTab() {
           <p className="text-xs text-slate-400 mb-2">
             Tag whose value is displayed as a status indicator in the top bar (e.g. Running, Stopped, Faulted, Idle).
           </p>
-          <select
-            value={settings.machine_status_tag || ''}
-            onChange={e => setSettings({ ...settings, machine_status_tag: e.target.value || null })}
+          <TagSelect
+            value={settings.machine_status_tag}
+            onChange={v => setSettings({ ...settings, machine_status_tag: v })}
+            tags={tags}
+            noneLabel="None"
+            label="Machine Status Tag"
             className={inputCls}
-          >
-            <option value="">None</option>
-            {tags.map(t => (
-              <option key={t.id} value={t.name}>{t.name}{t.display_name ? ` — ${t.display_name}` : ''}</option>
-            ))}
-          </select>
+          />
         </div>
 
         {/* Cycle Start Tag */}
@@ -219,16 +216,14 @@ export function ProductionSettingsTab() {
           <p className="text-xs text-slate-400 mb-2">
             Boolean tag written to true when the Cycle Start button is pressed.
           </p>
-          <select
-            value={settings.cycle_start_tag || ''}
-            onChange={e => setSettings({ ...settings, cycle_start_tag: e.target.value || null })}
+          <TagSelect
+            value={settings.cycle_start_tag}
+            onChange={v => setSettings({ ...settings, cycle_start_tag: v })}
+            tags={boolTags}
+            noneLabel="None"
+            label="Cycle Start Tag"
             className={inputCls}
-          >
-            <option value="">None</option>
-            {boolTags.map(t => (
-              <option key={t.id} value={t.name}>{t.name}{t.display_name ? ` — ${t.display_name}` : ''}</option>
-            ))}
-          </select>
+          />
         </div>
 
         {/* Reset Tag */}
@@ -237,16 +232,14 @@ export function ProductionSettingsTab() {
           <p className="text-xs text-slate-400 mb-2">
             Boolean tag written to true when the Reset button is pressed.
           </p>
-          <select
-            value={settings.reset_tag || ''}
-            onChange={e => setSettings({ ...settings, reset_tag: e.target.value || null })}
+          <TagSelect
+            value={settings.reset_tag}
+            onChange={v => setSettings({ ...settings, reset_tag: v })}
+            tags={boolTags}
+            noneLabel="None"
+            label="Reset Tag"
             className={inputCls}
-          >
-            <option value="">None</option>
-            {boolTags.map(t => (
-              <option key={t.id} value={t.name}>{t.name}{t.display_name ? ` — ${t.display_name}` : ''}</option>
-            ))}
-          </select>
+          />
         </div>
       </div>
 
