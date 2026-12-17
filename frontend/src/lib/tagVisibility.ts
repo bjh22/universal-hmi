@@ -74,3 +74,25 @@ export function parseVisibilityConditions(raw: string | null | undefined): Visib
     return [];
   }
 }
+
+/**
+ * Live tag values with a job's own values laid over them, so visibility rules on
+ * the Jobs page follow the job being viewed or edited (issue #203). A rule like
+ * "Load Plate Delay visible when Load Plate in Use == true" then goes by the
+ * job's Load Plate in Use value, not by whatever job is running on the machine.
+ * Settings the job leaves blank fall back to the live value.
+ */
+export function withJobValues(
+  tagValues: Record<string, TagValue>,
+  jobValues: Record<string, unknown>,
+): Record<string, TagValue> {
+  const merged: Record<string, TagValue> = { ...tagValues };
+  for (const [name, value] of Object.entries(jobValues)) {
+    if (!name || value === '' || value === null || value === undefined) continue;
+    const live = tagValues[name];
+    merged[name] = live
+      ? { ...live, value }
+      : { tag_id: 0, name, value, quality: 'good', timestamp: '' };
+  }
+  return merged;
+}

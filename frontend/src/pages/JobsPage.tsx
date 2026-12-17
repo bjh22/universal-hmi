@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useMemo } from 'react';
 import { ClipboardList, Download, Plus, Trash2, Edit, Copy, Upload, Save, X, Search, History, Shield, ChevronDown, ChevronRight, Tag as TagIcon, ArrowLeft } from 'lucide-react';
 import { api } from '../lib/api';
 import { getTagDisplayName, buildTagDisplayNameMap } from '../lib/tagDisplayName';
-import { isTagVisible } from '../lib/tagVisibility';
+import { isTagVisible, withJobValues } from '../lib/tagVisibility';
 import { findOutOfRangeSetpoints, isOutOfRange, tagRangeText } from '../lib/setpointRange';
 import type { TagVisibilityMap } from '../lib/tagVisibility';
 import { NumericKeypad, AlphaKeyboard } from '../components/widgets/TouchInput';
@@ -108,10 +108,16 @@ function formatTagValue(tag: Tag | undefined, value: unknown): string {
 }
 
 // ─── Helper: group setpoint entries by tag label (excluding "Job Setpoint") ───
-function groupEntries(entries: [string, unknown][], tags: Tag[]): { group: string; items: [string, unknown, number][] }[] {
+// Entries that `isVisible` rejects are left out; the rest keep their original index.
+function groupEntries(
+  entries: [string, unknown][],
+  tags: Tag[],
+  isVisible: (key: string) => boolean = () => true,
+): { group: string; items: [string, unknown, number][] }[] {
   const tagMap = new Map(tags.map(t => [t.name, t]));
   const groups = new Map<string, [string, unknown, number][]>();
   entries.forEach(([key, val], idx) => {
+    if (key && !isVisible(key)) return;
     const tag = tagMap.get(key);
     const labelNames = tag?.labels?.filter(l => l.name !== 'Job Setpoint').map(l => l.name).sort() || [];
     const group = labelNames.length > 0 ? labelNames.join(', ') : 'Other';
@@ -123,16 +129,41 @@ function groupEntries(entries: [string, unknown][], tags: Tag[]): { group: strin
     .map(([group, items]) => ({ group, items }));
 }
 
+// ─── Visibility of job settings (issue #203) ───
+// Tag visibility rules decide which job settings show. They are checked against
+// the job's own values first (see withJobValues), then live values.
+function useJobSettingVisibility(
+  jobValues: Record<string, unknown>,
+  tagVisibilityMap: TagVisibilityMap = {},
+  tagValues: Record<string, TagValue> = {},
+) {
+  const effective = useMemo(() => withJobValues(tagValues, jobValues), [tagValues, jobValues]);
+  return useCallback(
+    (name: string) => isTagVisible(name, tagVisibilityMap, effective),
+    [tagVisibilityMap, effective],
+  );
+}
+
+function HiddenSettingsNote({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <p className="text-xs text-slate-500 italic">
+      {count === 1 ? '1 setting is' : `${count} settings are`} hidden by tag visibility rules.
+    </p>
+  );
+}
+
 // ─── Setpoint Editor (structured tag picker, grouped) ───
 // `tags` is the full tag list, used to look up a setting's group, name, type and
-// limits. `pickerTags` (default: `tags`) limits which tags can be picked for a new
-// setting, so a tag hidden by a visibility rule can't be added but a setting that
-// already uses it still keeps its group (issue #196).
-export function SetpointEditor({ value, onChange, tags, pickerTags }: {
+// limits (issue #196). Tag visibility rules, checked against this job's own values
+// first, hide settings and keep hidden tags out of the picker (issue #203). A hidden
+// setting keeps its value in the job.
+export function SetpointEditor({ value, onChange, tags, tagVisibilityMap, tagValues }: {
   value: Record<string, unknown>;
   onChange: (v: Record<string, unknown>) => void;
   tags: Tag[];
-  pickerTags?: Tag[];
+  tagVisibilityMap?: TagVisibilityMap;
+  tagValues?: Record<string, TagValue>;
 }) {
   const entries = Object.entries(value);
   const [keypad, setKeypad] = useState<{ key: string; kind: 'numeric' | 'alpha' } | null>(null);
@@ -179,8 +210,9 @@ export function SetpointEditor({ value, onChange, tags, pickerTags }: {
   };
 
   // Only show writable tags labeled "Job Setpoint", grouped by other labels
-  const jobSetpointTags = (pickerTags ?? tags).filter(t =>
-    t.access_mode !== 'read' && !t.name.startsWith('$') &&
+  const isVisible = useJobSettingVisibility(value, tagVisibilityMap, tagValues);
+  const jobSetpointTags = tags.filter(t =>
+    t.access_mode !== 'read' && !t.name.startsWith('$') && isVisible(t.name) &&
     t.labels?.some(l => l.name === 'Job Setpoint')
   );
   const tagGroups = useMemo(() => {
@@ -195,7 +227,8 @@ export function SetpointEditor({ value, onChange, tags, pickerTags }: {
       .sort(([a], [b]) => a === 'Other' ? 1 : b === 'Other' ? -1 : a.localeCompare(b));
   }, [jobSetpointTags]);
 
-  const grouped = groupEntries(entries, tags);
+  const grouped = groupEntries(entries, tags, isVisible);
+  const hiddenCount = entries.filter(([k]) => k && !isVisible(k)).length;
 
   return (
     <div className="space-y-2">
@@ -204,6 +237,7 @@ export function SetpointEditor({ value, onChange, tags, pickerTags }: {
         <button type="button" onClick={addRow} className="text-sm text-blue-400 hover:text-blue-300 min-h-[48px] px-2 active:scale-95 transition-transform">+ Add setpoint</button>
       </div>
       {entries.length === 0 && <p className="text-xs text-slate-500 italic">No setpoints defined</p>}
+      <HiddenSettingsNote count={hiddenCount} />
       {grouped.map(({ group, items }) => (
         <div key={group}>
           {grouped.length > 1 && (
@@ -329,13 +363,21 @@ export function SetpointEditor({ value, onChange, tags, pickerTags }: {
 }
 
 // ─── Read-only Setpoint Display (grouped, collapsible) ───
-export function JobSetpointDisplay({ setpoints, tags }: { setpoints: string | null; tags: Tag[] }) {
+export function JobSetpointDisplay({ setpoints, tags, tagVisibilityMap, tagValues }: {
+  setpoints: string | null;
+  tags: Tag[];
+  tagVisibilityMap?: TagVisibilityMap;
+  tagValues?: Record<string, TagValue>;
+}) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  let sp: Record<string, unknown> = {};
-  try { sp = JSON.parse(setpoints || '{}'); } catch { /* ignore malformed */ }
+  const sp = useMemo<Record<string, unknown>>(() => {
+    try { return JSON.parse(setpoints || '{}'); } catch { return {}; /* ignore malformed */ }
+  }, [setpoints]);
+  const isVisible = useJobSettingVisibility(sp, tagVisibilityMap, tagValues);
   const entries = Object.entries(sp);
   if (entries.length === 0) return <p className="text-xs text-slate-500 italic mb-3">No setpoints</p>;
-  const grouped = groupEntries(entries, tags);
+  const grouped = groupEntries(entries, tags, isVisible);
+  const hiddenCount = entries.filter(([k]) => k && !isVisible(k)).length;
 
   const toggleGroup = (group: string) => {
     setCollapsed(prev => {
@@ -347,6 +389,7 @@ export function JobSetpointDisplay({ setpoints, tags }: { setpoints: string | nu
 
   return (
     <div className="space-y-2 mb-3">
+      <HiddenSettingsNote count={hiddenCount} />
       {grouped.map(({ group, items }) => (
         <div key={group}>
           {grouped.length > 1 && (
@@ -1096,7 +1139,7 @@ export function JobsPage({ user, tagVisibilityMap = {}, tagValues = {} }: Props)
                     title="Description"
                   />
                 </div>
-                <SetpointEditor value={editSetpoints} onChange={setEditSetpoints} tags={tags} pickerTags={visibleTags} />
+                <SetpointEditor value={editSetpoints} onChange={setEditSetpoints} tags={tags} tagVisibilityMap={tagVisibilityMap} tagValues={tagValues} />
                 <ConditionsEditor value={editConditions} onChange={setEditConditions} tags={visibleTags} />
                 <div className="flex gap-3 pt-2">
                   <button
@@ -1120,7 +1163,7 @@ export function JobsPage({ user, tagVisibilityMap = {}, tagValues = {} }: Props)
                 )}
 
                 <h3 className="text-base font-medium text-slate-300 mb-2">Setpoints</h3>
-                <JobSetpointDisplay setpoints={selectedJob.setpoints} tags={tags} />
+                <JobSetpointDisplay setpoints={selectedJob.setpoints} tags={tags} tagVisibilityMap={tagVisibilityMap} tagValues={tagValues} />
 
                 {selectedJob.download_conditions && (() => {
                   const conds = JSON.parse(selectedJob.download_conditions);
