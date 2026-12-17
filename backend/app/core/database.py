@@ -7,6 +7,7 @@ is essential for a web app where many clients connect simultaneously.
 """
 
 from sqlalchemy import text
+from starlette.requests import HTTPConnection
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -60,7 +61,7 @@ class Base(DeclarativeBase):
     pass
 
 
-async def get_db() -> AsyncSession:
+async def get_db(connection: HTTPConnection) -> AsyncSession:
     """FastAPI dependency that provides a database session to route handlers.
 
     Used like: async def get_items(db: AsyncSession = Depends(get_db))
@@ -69,8 +70,15 @@ async def get_db() -> AsyncSession:
     it before the route handler, provides the session, then resumes this
     function afterward to commit or rollback. This guarantees every request
     gets a clean session and errors are handled consistently.
+
+    Note: FastAPI runs the code after `yield` only once the response has been
+    sent to the browser. A client that re-fetches right after a write could
+    then read the old data. The session is stored on the request state so
+    CommitBeforeResponseRoute (app/core/routing.py) can commit it before the
+    response goes out; the commit below then has nothing left to do.
     """
     async with async_session() as session:
+        connection.state.db_session = session
         try:
             yield session  # Route handler runs here, using `session`
             await session.commit()  # Success — save all changes

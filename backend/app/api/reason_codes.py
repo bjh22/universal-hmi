@@ -4,11 +4,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.reason_code import ReasonCode
 from app.models.user import User, UserRole
 from app.api.deps import require_role
 
-router = APIRouter(prefix="/api/reason-codes", tags=["reason-codes"])
+router = APIRouter(prefix="/api/reason-codes", tags=["reason-codes"], route_class=CommitBeforeResponseRoute)
 
 
 class ReasonCodeCreate(BaseModel):

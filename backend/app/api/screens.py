@@ -13,12 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.audit import AuditAction
 from app.models.screen import Screen, ScreenTemplate, ScreenVersion
 from app.models.user import User, UserRole
 from app.services.audit_service import log_audit
 
-router = APIRouter(prefix="/api/screens", tags=["screens"])
+router = APIRouter(prefix="/api/screens", tags=["screens"], route_class=CommitBeforeResponseRoute)
 
 
 # --- Pydantic models for request validation and response serialization ---

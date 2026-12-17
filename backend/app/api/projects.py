@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.datasource import DataSource
 from app.models.job import Job
 from app.models.project import Project
@@ -22,7 +23,7 @@ from app.models.downtime_annotation import DowntimeAnnotation
 from app.models.reason_code import ReasonCode
 from app.models.user import User, UserRole
 
-router = APIRouter(prefix="/api/projects", tags=["projects"])
+router = APIRouter(prefix="/api/projects", tags=["projects"], route_class=CommitBeforeResponseRoute)
 
 EXPORT_FORMAT_VERSION = "1.0"
 

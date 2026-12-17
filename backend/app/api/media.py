@@ -9,9 +9,10 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.api.deps import require_role
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.user import UserRole
 
-router = APIRouter(prefix="/api/media", tags=["media"])
+router = APIRouter(prefix="/api/media", tags=["media"], route_class=CommitBeforeResponseRoute)
 
 from app.core.paths import data_dir
 MEDIA_DIR = data_dir() / "media" / "fault_help"
