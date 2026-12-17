@@ -10,12 +10,72 @@ from app.core.database import get_db
 from app.core.routing import CommitBeforeResponseRoute
 from app.models.audit import AuditAction
 from app.models.job import Job, JobHistory
+from app.models.tag import Tag
 from app.models.user import User, UserRole
 from app.services.audit_service import log_audit
 from app.services.tag_engine import tag_engine
 from app.utils import iso_z
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"], route_class=CommitBeforeResponseRoute)
+
+
+def _numeric(value) -> float | None:
+    """Return the setpoint as a number, or None when it isn't one (bool, text, blank)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _fmt(n: float) -> str:
+    return f"{n:g}"
+
+
+async def find_out_of_range_setpoints(session: AsyncSession, setpoints: dict) -> list[str]:
+    """Check each numeric setpoint against its tag's min_value/max_value.
+
+    Returns one message per setpoint that is outside its tag's limits.
+    Setpoints whose tag has no limits, or that aren't numbers, are not checked.
+    """
+    if not setpoints:
+        return []
+    result = await session.execute(select(Tag).where(Tag.name.in_(list(setpoints.keys()))))
+    tags = {t.name: t for t in result.scalars().all()}
+    errors = []
+    for name, value in setpoints.items():
+        tag = tags.get(name)
+        if tag is None or (tag.min_value is None and tag.max_value is None):
+            continue
+        num = _numeric(value)
+        if num is None:
+            continue
+        lo, hi = tag.min_value, tag.max_value
+        if (lo is not None and num < lo) or (hi is not None and num > hi):
+            if lo is not None and hi is not None:
+                limits = f"{_fmt(lo)} to {_fmt(hi)}"
+            elif lo is not None:
+                limits = f"at least {_fmt(lo)}"
+            else:
+                limits = f"at most {_fmt(hi)}"
+            units = f" {tag.engineering_units}" if tag.engineering_units else ""
+            label = tag.display_name or name
+            errors.append(f"{label} = {_fmt(num)} is outside its range ({limits}{units})")
+    return errors
+
+
+async def _reject_out_of_range(session: AsyncSession, setpoints: dict, action: str) -> None:
+    errors = await find_out_of_range_setpoints(session, setpoints)
+    if errors:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{action}: setpoints out of range: " + "; ".join(errors),
+        )
 
 
 class JobCreate(BaseModel):
@@ -61,6 +121,7 @@ async def create_job(
         require_role(UserRole.SUPERVISOR, UserRole.ENGINEER, UserRole.DESIGNER)
     ),
 ):
+    await _reject_out_of_range(session, body.setpoints, "Job not saved")
     job = Job(
         name=body.name,
         description=body.description,
@@ -89,6 +150,8 @@ async def update_job(
     job = await session.get(Job, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+
+    await _reject_out_of_range(session, body.setpoints, "Job not saved")
 
     # Save history before updating
     history = JobHistory(
@@ -142,6 +205,10 @@ async def download_job(
         raise HTTPException(status_code=404, detail="Job not found")
 
     setpoints = json.loads(job.setpoints)
+
+    # Never send a value outside its tag's limits to the machine. Tag limits can
+    # change after a job is saved, and imported jobs skip the save check.
+    await _reject_out_of_range(session, setpoints, "Job not downloaded")
 
     # Check download conditions if any
     if job.download_conditions:
