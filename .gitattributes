@@ -1,0 +1,8 @@
+# Windows batch files need CRLF line endings: cmd.exe can fail to find
+# labels (goto/call :label) in LF-only .bat files.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Shell scripts must keep LF so they still run on Linux, macOS and the Pi
+# even when the repo is checked out on Windows.
+*.sh  text eol=lf
