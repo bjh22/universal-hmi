@@ -7,6 +7,8 @@ import { findOutOfRangeSetpoints, isOutOfRange, tagRangeText } from '../lib/setp
 import type { TagVisibilityMap } from '../lib/tagVisibility';
 import { NumericKeypad, AlphaKeyboard } from '../components/widgets/TouchInput';
 import { TouchTextInput } from '../components/widgets/TouchTextInput';
+import { InlineInfoButton } from '../components/widgets/InfoButton';
+import { tagHelpText } from '../lib/tagHelp';
 import type { JobData, JobHistoryEntry, Tag, TagValue, UserData } from '../types';
 
 interface Props {
@@ -122,7 +124,7 @@ function groupEntries(entries: [string, unknown][], tags: Tag[]): { group: strin
 }
 
 // ─── Setpoint Editor (structured tag picker, grouped) ───
-function SetpointEditor({ value, onChange, tags }: {
+export function SetpointEditor({ value, onChange, tags }: {
   value: Record<string, unknown>;
   onChange: (v: Record<string, unknown>) => void;
   tags: Tag[];
@@ -217,6 +219,7 @@ function SetpointEditor({ value, onChange, tags }: {
               try { enumMap = typeof tagDef.enum_mapping === 'string' ? JSON.parse(tagDef.enum_mapping) : tagDef.enum_mapping; } catch { /* ignore */ }
             }
             const hasEnum = enumMap && Object.keys(enumMap).length > 0;
+            const help = tagHelpText(tagDef);
             return (
             <div key={idx} className="flex gap-2 items-center mb-2">
               <div className="flex-1">
@@ -235,6 +238,7 @@ function SetpointEditor({ value, onChange, tags }: {
                   ))}
                 </select>
               </div>
+              {help && <InlineInfoButton description={help} title={tagDisplayName(key)} size="touch" />}
               {isBoolTag(key) ? (
                 <button
                   type="button"
@@ -317,7 +321,7 @@ function SetpointEditor({ value, onChange, tags }: {
 }
 
 // ─── Read-only Setpoint Display (grouped, collapsible) ───
-function JobSetpointDisplay({ setpoints, tags }: { setpoints: string | null; tags: Tag[] }) {
+export function JobSetpointDisplay({ setpoints, tags }: { setpoints: string | null; tags: Tag[] }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   let sp: Record<string, unknown> = {};
   try { sp = JSON.parse(setpoints || '{}'); } catch { /* ignore malformed */ }
@@ -354,9 +358,15 @@ function JobSetpointDisplay({ setpoints, tags }: { setpoints: string | null; tag
                   {items.map(([k, v]) => {
                     const tag = tags.find(t => t.name === k);
                     const isBool = tag?.data_type === 'bool';
+                    const help = tagHelpText(tag);
                     return (
                       <tr key={k} className="border-b border-slate-700/50">
-                        <td className="px-4 py-3 text-slate-300 text-base">{getTagDisplayName(k, tags)}</td>
+                        <td className="px-4 py-0 text-slate-300 text-base">
+                          <span className="inline-flex items-center gap-1 min-h-[48px]">
+                            {getTagDisplayName(k, tags)}
+                            {help && <InlineInfoButton description={help} title={getTagDisplayName(k, tags)} size="touch" />}
+                          </span>
+                        </td>
                         <td className="px-4 py-3 text-right text-base">
                           {isBool ? (
                             <span className={`font-medium ${v ? 'text-green-400' : 'text-slate-500'}`}>

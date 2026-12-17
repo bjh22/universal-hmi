@@ -51,18 +51,24 @@ export function InfoButton({ description, title }: Props) {
   );
 }
 
-/** Inline info button for use within rows (control groups, tables, etc.) */
-export function InlineInfoButton({ description, title }: Props) {
+/**
+ * Inline info button for use within rows (control groups, tables, etc.).
+ * size="touch" gives a 48px tap target for touch-first pages like Jobs.
+ */
+export function InlineInfoButton({ description, title, size = 'sm' }: Props & { size?: 'sm' | 'touch' }) {
   const [open, setOpen] = useState(false);
+  const sizeCls = size === 'touch' ? 'min-w-[48px] min-h-[48px]' : 'w-4 h-4';
 
   return (
     <>
       <button
+        type="button"
         onClick={(e) => { e.stopPropagation(); setOpen(true); }}
-        className="flex-shrink-0 w-4 h-4 flex items-center justify-center rounded-full text-slate-500 hover:text-blue-400 transition-colors"
+        className={`flex-shrink-0 ${sizeCls} flex items-center justify-center rounded-full text-slate-500 hover:text-blue-400 transition-colors`}
         title="Tag info"
+        aria-label={title ? `Help for ${title}` : 'Tag info'}
       >
-        <HelpCircle size={12} />
+        <HelpCircle size={size === 'touch' ? 20 : 12} />
       </button>
       {open && <InfoPopover description={description} title={title} onClose={() => setOpen(false)} />}
     </>
