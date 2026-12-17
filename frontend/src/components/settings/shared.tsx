@@ -104,6 +104,7 @@ export function InlineTagValue({ tag, tagValues, canEdit }: { tag: Tag; tagValue
 
   return (
     <span
+      data-row-control={canEdit ? '' : undefined}
       onClick={canEdit ? startEdit : undefined}
       className={`text-xs tabular-nums ${canEdit ? 'cursor-pointer hover:text-blue-400' : ''} ${
         tag.data_type === 'bool' ? (value ? 'text-green-400' : 'text-[var(--hmi-text-muted)]') : 'text-[var(--hmi-text-secondary)]'
