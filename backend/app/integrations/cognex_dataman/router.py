@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
 from app.api.deps import require_role
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.user import User, UserRole
 
 if TYPE_CHECKING:
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 def create_router(integration: "CognexDataManIntegration") -> APIRouter:
     """Factory: create a router bound to a specific integration instance."""
     router = APIRouter(
+        route_class=CommitBeforeResponseRoute,
         prefix="/api/integrations/dataman",
         tags=["integrations-dataman"],
     )

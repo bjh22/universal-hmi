@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import require_role
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.app_setting import AppSetting
 from app.models.user import User, UserRole
 from app.services.audit_service import log_audit
@@ -48,7 +49,7 @@ from app.core.paths import FROZEN, data_dir
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/system", tags=["system"])
+router = APIRouter(prefix="/api/system", tags=["system"], route_class=CommitBeforeResponseRoute)
 
 
 @router.get("/health")

@@ -13,9 +13,10 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 logger = logging.getLogger(__name__)
 
+from app.core.routing import CommitBeforeResponseRoute
 from app.services.tag_engine import tag_engine
 
-router = APIRouter()
+router = APIRouter(route_class=CommitBeforeResponseRoute)
 
 
 @router.websocket("/ws")

@@ -10,11 +10,12 @@ from fastapi import APIRouter, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from app.core.routing import CommitBeforeResponseRoute
 from app.services.zpl_renderer import render_zpl
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/zpl-preview", tags=["zpl-preview"])
+router = APIRouter(prefix="/api/zpl-preview", tags=["zpl-preview"], route_class=CommitBeforeResponseRoute)
 
 MAX_ZPL_SIZE = 512 * 1024  # 512 KB
 

@@ -7,11 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.drivers.driver_manager import driver_manager
 from app.models.datasource import DataSource, ProtocolType
 from app.models.user import User, UserRole
 
-router = APIRouter(prefix="/api/datasources", tags=["datasources"])
+router = APIRouter(prefix="/api/datasources", tags=["datasources"], route_class=CommitBeforeResponseRoute)
 
 
 class DataSourceCreate(BaseModel):

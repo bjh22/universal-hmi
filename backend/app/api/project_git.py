@@ -11,10 +11,11 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import require_role
 from app.api.projects import _get_projects_dir
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.user import UserRole
 from app.services import git_service
 
-router = APIRouter(prefix="/api/projects/git", tags=["projects-git"])
+router = APIRouter(prefix="/api/projects/git", tags=["projects-git"], route_class=CommitBeforeResponseRoute)
 
 _ROLE = Depends(require_role(UserRole.ENGINEER, UserRole.DESIGNER))
 

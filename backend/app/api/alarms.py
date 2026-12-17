@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.alarm import Alarm, AlarmHistory, AlarmSeverity, AlarmState
 from app.models.audit import AuditAction
 from app.models.tag import Tag
@@ -12,7 +13,7 @@ from app.models.user import User
 from app.services.audit_service import log_audit
 from app.utils import iso_z
 
-router = APIRouter(prefix="/api/alarms", tags=["alarms"])
+router = APIRouter(prefix="/api/alarms", tags=["alarms"], route_class=CommitBeforeResponseRoute)
 
 
 class AlarmOut(BaseModel):
