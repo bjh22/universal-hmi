@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.audit import AuditAction
 from app.models.datasource import DataSource
 from app.services.audit_service import log_audit
@@ -20,7 +21,7 @@ from app.models.tag import Tag, TagAccessMode, TagDataType, TagLabel, TagTemplat
 from app.models.user import User, UserRole
 from app.services.tag_engine import tag_engine
 
-router = APIRouter(prefix="/api/tags", tags=["tags"])
+router = APIRouter(prefix="/api/tags", tags=["tags"], route_class=CommitBeforeResponseRoute)
 
 
 class TagCreate(BaseModel):

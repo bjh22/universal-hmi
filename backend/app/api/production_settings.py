@@ -7,11 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.app_setting import AppSetting
 from app.models.user import User, UserRole
 from app.api.deps import require_role
 
-router = APIRouter(prefix="/api/production/settings", tags=["production-settings"])
+router = APIRouter(prefix="/api/production/settings", tags=["production-settings"], route_class=CommitBeforeResponseRoute)
 
 _KEYS = {
     "good_count_tag": "production.good_count_tag",

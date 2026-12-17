@@ -5,12 +5,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.core.security import hash_password
 from app.models.audit import AuditAction
 from app.models.user import User, UserRole
 from app.services.audit_service import log_audit
 
-router = APIRouter(prefix="/api/users", tags=["users"])
+router = APIRouter(prefix="/api/users", tags=["users"], route_class=CommitBeforeResponseRoute)
 
 
 class UserCreate(BaseModel):

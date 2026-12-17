@@ -8,11 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_role
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.machine_profile import MachineProfile
 from app.models.project import Project
 from app.models.user import User, UserRole
 
-router = APIRouter(prefix="/api/projects/{project_id}/profiles", tags=["machine-profiles"])
+router = APIRouter(prefix="/api/projects/{project_id}/profiles", tags=["machine-profiles"], route_class=CommitBeforeResponseRoute)
 
 
 # ─── Pydantic schemas ───

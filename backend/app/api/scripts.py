@@ -4,13 +4,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.audit import AuditAction
 from app.models.user import User
 from app.services.audit_service import log_audit
 from app.services.script_engine import execute_script
 from app.services.tag_engine import tag_engine
 
-router = APIRouter(prefix="/api/scripts", tags=["scripts"])
+router = APIRouter(prefix="/api/scripts", tags=["scripts"], route_class=CommitBeforeResponseRoute)
 
 
 class ScriptRequest(BaseModel):

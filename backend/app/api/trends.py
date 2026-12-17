@@ -6,10 +6,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.utils import iso_z
 from app.models.trend import TrendData, TrendView
 
-router = APIRouter(prefix="/api/trends", tags=["trends"])
+router = APIRouter(prefix="/api/trends", tags=["trends"], route_class=CommitBeforeResponseRoute)
 
 
 @router.get("/data/{tag_id}")
