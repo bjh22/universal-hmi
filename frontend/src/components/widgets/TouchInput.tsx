@@ -79,11 +79,14 @@ export function NumericKeypad({ value: initialValue, title, units, min, max, dec
 
   const clear = useCallback(() => { setValue(''); setHasTyped(true); }, []);
 
+  const numVal = Number(displayValue);
+  const isValid = displayValue !== '' && !isNaN(numVal) && (min === undefined || numVal >= min) && (max === undefined || numVal <= max);
+
   const handleSubmit = useCallback(() => {
-    const num = Number(displayValue);
-    if (isNaN(num)) return;
+    // Enter must obey the same limits as the disabled Enter button.
+    if (!isValid) return;
     onSubmit(displayValue);
-  }, [displayValue, onSubmit]);
+  }, [displayValue, isValid, onSubmit]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key >= '0' && e.key <= '9') { append(e.key); }
@@ -97,9 +100,6 @@ export function NumericKeypad({ value: initialValue, title, units, min, max, dec
     e.preventDefault();
     e.stopPropagation();
   }, [append, backspace, clear, handleSubmit, onClose]);
-
-  const numVal = Number(displayValue);
-  const isValid = displayValue !== '' && !isNaN(numVal) && (min === undefined || numVal >= min) && (max === undefined || numVal <= max);
 
   return (
     <Backdrop onClose={onClose}>
@@ -118,9 +118,9 @@ export function NumericKeypad({ value: initialValue, title, units, min, max, dec
             </div>
             {units && <span className="text-sm text-slate-500 ml-2 flex-shrink-0">{units}</span>}
           </div>
-          {min !== undefined && max !== undefined && (
+          {(min !== undefined || max !== undefined) && (
             <div className="text-[10px] text-slate-500 text-right mt-1 px-1">
-              Range: {min} – {max}
+              {min !== undefined && max !== undefined ? `Range: ${min} – ${max}` : min !== undefined ? `Min: ${min}` : `Max: ${max}`}
               {!isValid && displayValue !== '0' && displayValue !== '' && (
                 <span className="text-red-400 ml-2">Out of range</span>
               )}
