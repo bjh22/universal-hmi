@@ -3,6 +3,7 @@ import { ClipboardList, Download, Plus, Trash2, Edit, Copy, Upload, Save, X, Sea
 import { api } from '../lib/api';
 import { getTagDisplayName, buildTagDisplayNameMap } from '../lib/tagDisplayName';
 import { isTagVisible } from '../lib/tagVisibility';
+import { findOutOfRangeSetpoints, isOutOfRange, tagRangeText } from '../lib/setpointRange';
 import type { TagVisibilityMap } from '../lib/tagVisibility';
 import { NumericKeypad, AlphaKeyboard } from '../components/widgets/TouchInput';
 import { TouchTextInput } from '../components/widgets/TouchTextInput';
@@ -69,7 +70,7 @@ function AlertDialog({ title, message, variant, onClose }: {
     <div className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center z-50" onClick={onClose}>
       <div className="bg-slate-800 rounded-t-2xl sm:rounded-xl border border-slate-700 w-full sm:max-w-md p-6" onClick={e => e.stopPropagation()}>
         <h2 className={`text-lg font-bold mb-3 ${iconColor}`}>{title}</h2>
-        <p className="text-base text-slate-300 mb-6">{message}</p>
+        <p className="text-base text-slate-300 whitespace-pre-wrap mb-6">{message}</p>
         <button
           onClick={onClose}
           className="w-full py-4 min-h-[56px] bg-slate-700 hover:bg-slate-600 rounded-lg text-base text-slate-300 active:scale-95 transition-transform"
@@ -259,19 +260,31 @@ function SetpointEditor({ value, onChange, tags }: {
                     <option key={k} value={k}>{label}</option>
                   ))}
                 </select>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => openKeypad(key)}
-                  className="w-24 sm:w-32 min-h-[48px] bg-slate-700 border border-slate-600 rounded-md px-3 py-2 text-sm text-white text-left hover:border-blue-500 active:scale-95 transition-all"
-                >
-                  {val !== '' && val != null ? (
-                    <span>{String(val)}</span>
-                  ) : (
-                    <span className="text-slate-500">Tap to set</span>
-                  )}
-                </button>
-              )}
+              ) : (() => {
+                const rangeText = tagRangeText(tagDef);
+                const outOfRange = isOutOfRange(tagDef, val);
+                return (
+                  <div className="w-24 sm:w-32 flex flex-col">
+                    <button
+                      type="button"
+                      onClick={() => openKeypad(key)}
+                      aria-invalid={outOfRange}
+                      className={`w-full min-h-[48px] bg-slate-700 border rounded-md px-3 py-2 text-sm text-white text-left active:scale-95 transition-all ${outOfRange ? 'border-red-500' : 'border-slate-600 hover:border-blue-500'}`}
+                    >
+                      {val !== '' && val != null ? (
+                        <span>{String(val)}</span>
+                      ) : (
+                        <span className="text-slate-500">Tap to set</span>
+                      )}
+                    </button>
+                    {rangeText && (
+                      <span className={`text-[11px] mt-0.5 px-1 ${outOfRange ? 'text-red-400' : 'text-slate-500'}`}>
+                        {outOfRange ? 'Out of range: ' : ''}{rangeText}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
               <button type="button" onClick={() => removeRow(key)} className="p-2 min-h-[48px] min-w-[48px] flex items-center justify-center text-slate-500 hover:text-red-400 active:scale-95 transition-transform">
                 <X size={18} />
               </button>
@@ -284,6 +297,9 @@ function SetpointEditor({ value, onChange, tags }: {
         <NumericKeypad
           value={String(value[keypad.key] ?? '')}
           title={tagDisplayName(keypad.key) || 'Setpoint Value'}
+          units={tagMap.get(keypad.key)?.engineering_units ?? undefined}
+          min={tagMap.get(keypad.key)?.min_value ?? undefined}
+          max={tagMap.get(keypad.key)?.max_value ?? undefined}
           onSubmit={val => { updateValue(keypad.key, val); setKeypad(null); }}
           onClose={() => setKeypad(null)}
         />
@@ -345,6 +361,11 @@ function JobSetpointDisplay({ setpoints, tags }: { setpoints: string | null; tag
                           {isBool ? (
                             <span className={`font-medium ${v ? 'text-green-400' : 'text-slate-500'}`}>
                               {v ? 'ON' : 'OFF'}
+                            </span>
+                          ) : isOutOfRange(tag, v) ? (
+                            <span className="text-red-400" title={`Outside its range (${tagRangeText(tag)})`}>
+                              {formatTagValue(tag, v)}
+                              <span className="block text-xs">Out of range: {tagRangeText(tag)}</span>
                             </span>
                           ) : (
                             <span className="text-slate-200">{formatTagValue(tag, v)}</span>
@@ -701,6 +722,15 @@ export function JobsPage({ user, tagVisibilityMap = {}, tagValues = {} }: Props)
     const job = jobs.find(j => j.id === id);
     if (!job) return;
     const setpoints = JSON.parse(job.setpoints || '{}');
+    const rangeErrors = findOutOfRangeSetpoints(setpoints, tags);
+    if (rangeErrors.length > 0) {
+      setAlertDialog({
+        title: "Can't download this job",
+        message: `These setpoints are outside their tag limits. Edit the job first.\n\n${rangeErrors.join('\n')}`,
+        variant: 'error',
+      });
+      return;
+    }
     const displayMap = buildTagDisplayNameMap(tags);
     const tagMap = new Map(tags.map(t => [t.name, t]));
     const params = Object.entries(setpoints).map(([k, v]) => `  ${displayMap[k] || k}: ${formatTagValue(tagMap.get(k), v)}`).join('\n');
@@ -765,12 +795,17 @@ export function JobsPage({ user, tagVisibilityMap = {}, tagValues = {} }: Props)
   const handleClone = async (job: JobData) => {
     const name = `${job.name} (copy)`;
     const conditions = job.download_conditions ? JSON.parse(job.download_conditions) : null;
-    await api.createJob({
-      name,
-      description: job.description,
-      setpoints: JSON.parse(job.setpoints || '{}'),
-      download_conditions: conditions,
-    });
+    try {
+      await api.createJob({
+        name,
+        description: job.description,
+        setpoints: JSON.parse(job.setpoints || '{}'),
+        download_conditions: conditions,
+      });
+    } catch (err: unknown) {
+      setAlertDialog({ title: "Couldn't copy job", message: err instanceof Error ? err.message : String(err), variant: 'error' });
+      return;
+    }
     loadJobs();
   };
 
@@ -785,12 +820,26 @@ export function JobsPage({ user, tagVisibilityMap = {}, tagValues = {} }: Props)
 
   const handleSaveEdit = async () => {
     if (!selectedJob || !editName.trim()) return;
-    await api.updateJob(selectedJob.id, {
-      name: editName.trim(),
-      description: editDescription,
-      setpoints: editSetpoints,
-      download_conditions: editConditions.guards.length > 0 ? editConditions : null,
-    });
+    const rangeErrors = findOutOfRangeSetpoints(editSetpoints, tags);
+    if (rangeErrors.length > 0) {
+      setAlertDialog({
+        title: "Can't save this job",
+        message: `These setpoints are outside their tag limits:\n\n${rangeErrors.join('\n')}`,
+        variant: 'error',
+      });
+      return;
+    }
+    try {
+      await api.updateJob(selectedJob.id, {
+        name: editName.trim(),
+        description: editDescription,
+        setpoints: editSetpoints,
+        download_conditions: editConditions.guards.length > 0 ? editConditions : null,
+      });
+    } catch (err: unknown) {
+      setAlertDialog({ title: "Couldn't save job", message: err instanceof Error ? err.message : String(err), variant: 'error' });
+      return;
+    }
     setEditMode(false);
     loadJobs();
     const updated = await api.getJob(selectedJob.id);
@@ -799,11 +848,16 @@ export function JobsPage({ user, tagVisibilityMap = {}, tagValues = {} }: Props)
 
   const handleRestore = async (setpoints: string) => {
     if (!selectedJob) return;
-    await api.updateJob(selectedJob.id, {
-      name: selectedJob.name,
-      description: selectedJob.description,
-      setpoints: JSON.parse(setpoints),
-    });
+    try {
+      await api.updateJob(selectedJob.id, {
+        name: selectedJob.name,
+        description: selectedJob.description,
+        setpoints: JSON.parse(setpoints),
+      });
+    } catch (err: unknown) {
+      setAlertDialog({ title: "Couldn't restore version", message: err instanceof Error ? err.message : String(err), variant: 'error' });
+      return;
+    }
     loadJobs();
     const updated = await api.getJob(selectedJob.id);
     setSelectedJob(updated);
