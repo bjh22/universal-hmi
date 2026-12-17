@@ -88,6 +88,14 @@ function Assert-Python { if (-not (Test-Python)) { exit 1 } }
 function Assert-Node   { if (-not (Test-Node))   { exit 1 } }
 function Assert-All    { Assert-Python; Assert-Node; if (-not (Test-Npm)) { exit 1 } }
 
+# Native commands (npm, pip) don't throw on failure, so check their exit code.
+function Assert-LastExit([string]$What) {
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[ERROR] $What failed (exit code $LASTEXITCODE)." -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+}
+
 $script:VenvPy = $null
 
 function Ensure-Venv {
@@ -117,7 +125,7 @@ function Install-NodeLocal {
         $existing = (node --version) -replace 'v',''
         $major = [int]($existing.Split('.')[0])
         if ($major -ge 18) {
-            Write-Host "[ OK ] Node.js v$existing already available — skipping." -ForegroundColor Green
+            Write-Host "[ OK ] Node.js v$existing already available -- skipping." -ForegroundColor Green
             return
         }
     }
@@ -160,7 +168,7 @@ function Install-PythonLocal {
         $ver = (python --version 2>&1) -replace 'Python ',''
         $parts = $ver.Split('.')
         if ([int]$parts[0] -ge 3 -and [int]$parts[1] -ge 10) {
-            Write-Host "[ OK ] Python $ver already available — skipping." -ForegroundColor Green
+            Write-Host "[ OK ] Python $ver already available -- skipping." -ForegroundColor Green
             return
         }
     }
@@ -234,12 +242,14 @@ function Stop-ExistingServers {
         try {
             $connections = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
             foreach ($conn in $connections) {
-                $pid = $conn.OwningProcess
-                if ($pid -and $pid -ne 0) {
-                    $proc = Get-Process -Id $pid -ErrorAction SilentlyContinue
+                # Note: $PID is a read-only automatic variable in PowerShell,
+                # so the owning process id needs its own name.
+                $ownerPid = $conn.OwningProcess
+                if ($ownerPid -and $ownerPid -ne 0) {
+                    $proc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
                     if ($proc) {
-                        Write-Host "    Killing existing process on port ${port}: $($proc.ProcessName) (PID $pid)"
-                        Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
+                        Write-Host "    Killing existing process on port ${port}: $($proc.ProcessName) (PID $ownerPid)"
+                        Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue
                         $killed = $true
                     }
                 }
@@ -338,14 +348,14 @@ function Invoke-Build {
     Assert-Node
     Write-Host "==> Building frontend..." -ForegroundColor Cyan
     Push-Location "$RootDir\frontend"
-    try { npm run build } finally { Pop-Location }
+    try { npm run build; Assert-LastExit "Frontend build" } finally { Pop-Location }
 }
 
 function Invoke-Lint {
     Assert-Node
     Write-Host "==> Linting frontend..." -ForegroundColor Cyan
     Push-Location "$RootDir\frontend"
-    try { npm run lint } finally { Pop-Location }
+    try { npm run lint; Assert-LastExit "Frontend lint" } finally { Pop-Location }
 }
 
 function Invoke-Check {
@@ -399,14 +409,16 @@ function Invoke-Install {
         if (Test-Path "wheels") {
             Write-Host "    Found bundled wheels - installing offline (no internet required)." -ForegroundColor DarkGray
             & $script:VenvPy -m pip install --no-index --find-links=wheels -r requirements.txt
+            Assert-LastExit "Backend dependency install"
         } else {
             & $script:VenvPy -m pip install -r requirements.txt
+            Assert-LastExit "Backend dependency install"
         }
     } finally { Pop-Location }
 
     Write-Host "==> Installing frontend dependencies..." -ForegroundColor Cyan
     Push-Location "$RootDir\frontend"
-    try { npm install } finally { Pop-Location }
+    try { npm install; Assert-LastExit "Frontend dependency install" } finally { Pop-Location }
 
     Write-Host "==> All dependencies installed successfully." -ForegroundColor Green
 }

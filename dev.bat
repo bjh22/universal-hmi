@@ -38,7 +38,7 @@ if errorlevel 1 (
     echo [ERROR] Python is not installed or not on PATH.
     echo.
     echo Run "dev.bat install-prereqs" to install Python to your user folder
-    echo (no admin required), or install Python 3.10+ manually:
+    echo ^(no admin required^), or install Python 3.10+ manually:
     echo   https://www.python.org/downloads/
     echo   winget install Python.Python.3.12
     exit /b 1
@@ -62,7 +62,7 @@ if errorlevel 1 (
     echo [ERROR] Node.js is not installed or not on PATH.
     echo.
     echo Run "dev.bat install-prereqs" to install Node.js to your user folder
-    echo (no admin required), or install Node.js 18+ LTS manually:
+    echo ^(no admin required^), or install Node.js 18+ LTS manually:
     echo   https://nodejs.org/
     echo   winget install OpenJS.NodeJS.LTS
     exit /b 1
@@ -99,7 +99,7 @@ exit /b 0
 call :check_python
 if errorlevel 1 exit /b 1
 if not exist "%ROOT_DIR%.venv\Scripts\python.exe" (
-    echo     Creating virtual environment (.venv\)...
+    echo     Creating virtual environment ^(.venv\^)...
     python -m venv "%ROOT_DIR%.venv"
 )
 set "PY=%ROOT_DIR%.venv\Scripts\python.exe"
@@ -260,13 +260,9 @@ if errorlevel 1 (
     echo [FAIL] Python        not found
     echo        Run "dev.bat install-prereqs" ^(no admin needed^)
 ) else (
-    for /f "tokens=*" %%v in ('python --version 2^>^&1') do (
-        for /f "tokens=*" %%p in ('where python') do (
-            echo [ OK ] %%v  ^(%%p^)
-            goto :py_done
-        )
-    )
-    :py_done
+    set "PY_EXE_PATH="
+    for /f "tokens=*" %%p in ('where python') do if not defined PY_EXE_PATH set "PY_EXE_PATH=%%p"
+    for /f "tokens=*" %%v in ('python --version 2^>^&1') do echo [ OK ] %%v  ^(!PY_EXE_PATH!^)
 )
 
 where pip >nul 2>&1
@@ -281,13 +277,9 @@ if errorlevel 1 (
     echo [FAIL] Node.js       not found
     echo        Run "dev.bat install-prereqs" ^(no admin needed^)
 ) else (
-    for /f "tokens=*" %%v in ('node --version') do (
-        for /f "tokens=*" %%p in ('where node') do (
-            echo [ OK ] Node.js %%v  ^(%%p^)
-            goto :node_done
-        )
-    )
-    :node_done
+    set "NODE_EXE_PATH="
+    for /f "tokens=*" %%p in ('where node') do if not defined NODE_EXE_PATH set "NODE_EXE_PATH=%%p"
+    for /f "tokens=*" %%v in ('node --version') do echo [ OK ] Node.js %%v  ^(!NODE_EXE_PATH!^)
 )
 
 where npm >nul 2>&1
@@ -299,7 +291,7 @@ if errorlevel 1 (
 
 where git >nul 2>&1
 if errorlevel 1 (
-    echo [WARN] Git           not found (optional, needed for version control)
+    echo [WARN] Git           not found ^(optional, needed for version control^)
 ) else (
     for /f "tokens=*" %%v in ('git --version') do echo [ OK ] %%v
 )
@@ -311,7 +303,7 @@ if exist "%LOCAL_TOOLS_DIR%" (
 )
 
 if exist "%ROOT_DIR%backend\hmi.db" (
-    echo [ OK ] Database exists (backend\hmi.db)
+    echo [ OK ] Database exists ^(backend\hmi.db^)
 ) else (
     echo [INFO] No database yet - run: dev.bat seed
 )
@@ -333,31 +325,31 @@ echo Run "dev.bat install" to install project dependencies.
 goto end
 :doctor_prereqs
 echo Run "dev.bat install-prereqs" to install Python and Node.js
-echo to your user folder (no admin required).
+echo to your user folder ^(no admin required^).
 goto end
 
 :build
 call :check_node
 if errorlevel 1 goto end
 echo ==^> Building frontend...
-cd /d "%ROOT_DIR%frontend" && npm run build
+cd /d "%ROOT_DIR%frontend" && call npm run build
 goto end
 
 :lint
 call :check_node
 if errorlevel 1 goto end
 echo ==^> Linting frontend...
-cd /d "%ROOT_DIR%frontend" && npm run lint
+cd /d "%ROOT_DIR%frontend" && call npm run lint
 goto end
 
 :check
 call :check_node
 if errorlevel 1 goto end
 echo ==^> Building frontend...
-cd /d "%ROOT_DIR%frontend" && npm run build
+cd /d "%ROOT_DIR%frontend" && call npm run build
 if errorlevel 1 goto end
 echo ==^> Linting frontend...
-cd /d "%ROOT_DIR%frontend" && npm run lint
+cd /d "%ROOT_DIR%frontend" && call npm run lint
 if errorlevel 1 goto end
 echo ==^> All checks passed.
 goto end
@@ -366,14 +358,14 @@ goto end
 REM Kill processes on port 8080 (backend)
 for /f "tokens=5" %%p in ('netstat -ano 2^>nul ^| findstr ":8080 " ^| findstr "LISTENING"') do (
     if not "%%p"=="0" (
-        echo     Killing existing process on port 8080 (PID %%p)
+        echo     Killing existing process on port 8080 ^(PID %%p^)
         taskkill /PID %%p /F >nul 2>&1
     )
 )
 REM Kill processes on port 5173 (frontend)
 for /f "tokens=5" %%p in ('netstat -ano 2^>nul ^| findstr ":5173 " ^| findstr "LISTENING"') do (
     if not "%%p"=="0" (
-        echo     Killing existing process on port 5173 (PID %%p)
+        echo     Killing existing process on port 5173 ^(PID %%p^)
         taskkill /PID %%p /F >nul 2>&1
     )
 )
@@ -394,9 +386,9 @@ call :kill_existing
 echo ==^> Starting backend and frontend dev servers...
 echo     Backend:  http://localhost:8080
 echo     Frontend: http://localhost:5173
-echo     (Close this window or press Ctrl+C to stop both)
+echo     ^(Close this window or press Ctrl+C to stop both^)
 start "HMI Backend" cmd /c "cd /d "%ROOT_DIR%backend" && "%PY%" run.py"
-cd /d "%ROOT_DIR%frontend" && npm run dev
+cd /d "%ROOT_DIR%frontend" && call npm run dev
 goto end
 
 :seed
@@ -413,7 +405,7 @@ call :ensure_venv
 if errorlevel 1 goto end
 echo ==^> Installing backend dependencies...
 if exist "%ROOT_DIR%backend\wheels" (
-    echo     Found bundled wheels -- installing offline (no internet required).
+    echo     Found bundled wheels -- installing offline ^(no internet required^).
     cd /d "%ROOT_DIR%backend" && "%PIP%" install --no-index --find-links=wheels -r requirements.txt
 ) else (
     cd /d "%ROOT_DIR%backend" && "%PIP%" install -r requirements.txt
@@ -423,7 +415,7 @@ if errorlevel 1 (
     goto end
 )
 echo ==^> Installing frontend dependencies...
-cd /d "%ROOT_DIR%frontend" && npm install
+cd /d "%ROOT_DIR%frontend" && call npm install
 if errorlevel 1 (
     echo [ERROR] Frontend dependency install failed.
     goto end
@@ -435,10 +427,10 @@ goto end
 echo Usage: dev.bat ^<command^>
 echo.
 echo Commands:
-echo   install-prereqs  Install Python + Node.js to your user folder (no admin required)
-echo   install          Install all project dependencies (pip + npm)
-echo   dev              Start backend (:8080) + frontend (:5173) dev servers
-echo   stop             Stop any running dev servers (ports 8080, 5173)
+echo   install-prereqs  Install Python + Node.js to your user folder ^(no admin required^)
+echo   install          Install all project dependencies ^(pip + npm^)
+echo   dev              Start backend ^(:8080^) + frontend ^(:5173^) dev servers
+echo   stop             Stop any running dev servers ^(ports 8080, 5173^)
 echo   build            TypeScript check + Vite build
 echo   lint             Run ESLint on the frontend
 echo   check            Run both build and lint
