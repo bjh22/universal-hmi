@@ -74,6 +74,49 @@ describe('TagSelect (#204)', () => {
     fireEvent.focus(input)
     fireEvent.mouseDown(screen.getByRole('option', { name: 'None' }))
     expect(onChange).toHaveBeenCalledWith(null)
+  })})
+
+describe('TagSelect on-screen keyboard (#204)', () => {
+  function typeOnKeyboard(text: string) {
+    const kb = document.activeElement as HTMLElement
+    for (const ch of text) fireEvent.keyDown(kb, { key: ch })
+    fireEvent.keyDown(kb, { key: 'Enter' })
+  }
+
+  it('opens the app keyboard and picks an exact tag name', () => {
+    const onChange = vi.fn()
+    render(<TagSelect value={null} onChange={onChange} tags={tags} label="Cycling Tag" />)
+    fireEvent.click(screen.getByRole('button', { name: 'On-screen keyboard for Cycling Tag' }))
+    expect(screen.getByText('Type here...')).toBeTruthy()
+    typeOnKeyboard('GVL.bCycling')
+    expect(onChange).toHaveBeenCalledWith('GVL.bCycling')
+    expect(screen.queryByText('Type here...')).toBeNull()
+  })
+
+  it('picks an exact display name, ignoring case', () => {
+    const onChange = vi.fn()
+    render(<TagSelect value={null} onChange={onChange} tags={tags} label="Cycling Tag" />)
+    fireEvent.click(screen.getByRole('button', { name: 'On-screen keyboard for Cycling Tag' }))
+    typeOnKeyboard('machine running')
+    expect(onChange).toHaveBeenCalledWith('GVL.bRunning')
+  })
+
+  it('shows the filtered list for partial text, and closes it on a tap outside', () => {
+    const onChange = vi.fn()
+    render(<div><TagSelect value={null} onChange={onChange} tags={tags} label="Cycling Tag" /><p>outside</p></div>)
+    fireEvent.click(screen.getByRole('button', { name: 'On-screen keyboard for Cycling Tag' }))
+    typeOnKeyboard('machine')
+    expect(onChange).not.toHaveBeenCalled()
+    const options = within(screen.getByRole('listbox')).getAllByRole('option').map(o => o.textContent)
+    expect(options).toEqual(['None', 'Machine CyclingGVL.bCycling', 'Machine RunningGVL.bRunning'])
+    fireEvent.mouseDown(screen.getByRole('option', { name: /Machine Running/ }))
+    expect(onChange).toHaveBeenCalledWith('GVL.bRunning')
+
+    fireEvent.click(screen.getByRole('button', { name: 'On-screen keyboard for Cycling Tag' }))
+    typeOnKeyboard('bag')
+    expect(screen.getByRole('listbox')).toBeTruthy()
+    fireEvent.mouseDown(screen.getByText('outside'))
+    expect(screen.queryByRole('listbox')).toBeNull()
   })
 })
 
