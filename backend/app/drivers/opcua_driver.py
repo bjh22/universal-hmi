@@ -24,8 +24,27 @@ _CODESYS_APP_RE = re.compile(r"^(ns=\d+;s=\|var\|.+?\.Application\.)")
 # Concurrency limit for parallel node attribute reads
 _MAX_CONCURRENT_READS = 20
 
-# Maximum nodes per OPC UA ReadRequest — servers reject larger batches with BadTooManyOperations
+# Default nodes per OPC UA ReadRequest. On connect this is lowered to the server's
+# MaxNodesPerRead, and it is halved whenever the server refuses a batch as too large.
 _READ_BATCH_SIZE = 100
+
+# Seconds between repeated "falling back to one-tag-at-a-time reads" warnings
+_FALLBACK_WARNING_INTERVAL = 60.0
+
+# Timeout (s) for reading the server's MaxNodesPerRead on connect
+_SERVER_LIMIT_READ_TIMEOUT = 5.0
+
+
+def _is_batch_too_large(exc: Exception) -> bool:
+    """True when the server refused a read because the batch was too big."""
+    from asyncua import ua
+
+    return getattr(exc, "code", None) in (
+        ua.StatusCodes.BadTooManyOperations,
+        ua.StatusCodes.BadRequestTooLarge,
+        ua.StatusCodes.BadResponseTooLarge,
+        ua.StatusCodes.BadEncodingLimitsExceeded,
+    )
 
 
 def _variant_type_name(variant_type: Any) -> str:
@@ -48,8 +67,18 @@ class OpcuaDriver(ProtocolDriver):
         self._browse_cache_ttl: float = config.get("browse_cache_ttl", 30.0)
         # Cache for variant types keyed by resolved address, avoids a round-trip on every write
         self._variant_type_cache: dict[str, Any] = {}
-        # Max nodes per ReadRequest — lower this if the server raises BadTooManyOperations
-        self._read_batch_size: int = int(config.get("read_batch_size", _READ_BATCH_SIZE))
+        # Max nodes per ReadRequest. The configured value is a ceiling: connect() lowers
+        # it to the server's MaxNodesPerRead and read_tags() halves it if the server
+        # still refuses a batch (issue #208).
+        self._configured_read_batch_size: int = max(
+            1, int(config.get("read_batch_size", _READ_BATCH_SIZE))
+        )
+        self._read_batch_size: int = self._configured_read_batch_size
+        # Addresses already warned about as unparseable, so the log isn't flooded every poll
+        self._bad_addresses: set[str] = set()
+        # Rate limit for the per-tag fallback warning
+        self._last_fallback_warning: float = 0.0
+        self._fallbacks_since_warning: int = 0
         # Reusable concurrency limiter for parallel OPC UA reads
         self._read_semaphore: asyncio.Semaphore = asyncio.Semaphore(_MAX_CONCURRENT_READS)
         # Consecutive read failure counter — used to detect dead sessions
@@ -94,9 +123,40 @@ class OpcuaDriver(ProtocolDriver):
             self._consecutive_failures = 0
             self._browse_cache.clear()
             self._variant_type_cache.clear()
+            self._bad_addresses.clear()
+            self._read_batch_size = self._configured_read_batch_size
+            await self._apply_server_read_limit()
         except Exception:
             self.connected = False
             raise
+
+    async def _apply_server_read_limit(self) -> None:
+        """Lower the read batch size to the server's MaxNodesPerRead, if it has one.
+
+        Servers that cap reads below our batch size refuse the whole batch, which
+        used to send every poll down the slow one-tag-at-a-time path (issue #208).
+        """
+        from asyncua import ua
+
+        try:
+            node = self._client.get_node(
+                ua.NodeId(ua.ObjectIds.Server_ServerCapabilities_OperationLimits_MaxNodesPerRead)
+            )
+            limit = await asyncio.wait_for(node.read_value(), timeout=_SERVER_LIMIT_READ_TIMEOUT)
+        except Exception as e:
+            logger.debug(f"OPC UA driver {self.name}: could not read MaxNodesPerRead ({e})")
+            return
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            return
+        # 0 means "no limit" in the OPC UA spec
+        if 0 < limit < self._read_batch_size:
+            logger.info(
+                f"OPC UA driver {self.name}: server allows {limit} nodes per read, "
+                f"using batches of {limit} instead of {self._read_batch_size}"
+            )
+            self._read_batch_size = limit
 
     async def disconnect(self):
         if self._client:
@@ -135,33 +195,76 @@ class OpcuaDriver(ProtocolDriver):
         await node.write_value(ua.DataValue(ua.Variant(value, variant_type)))
         return True
 
+    def _warn_fallback(self, count: int, exc: Exception) -> None:
+        """Warn (at most once a minute) that a batch read failed and tags are read one by one."""
+        self._fallbacks_since_warning += 1
+        now = time.monotonic()
+        if now - self._last_fallback_warning < _FALLBACK_WARNING_INTERVAL:
+            return
+        repeats = self._fallbacks_since_warning - 1
+        logger.warning(
+            f"OPC UA driver {self.name}: batch read of {count} tags failed ({exc!r}), "
+            f"reading them one at a time, which is much slower"
+            + (f" ({repeats} more since the last warning)" if repeats else "")
+        )
+        self._last_fallback_warning = now
+        self._fallbacks_since_warning = 0
+
+    async def _read_individually(self, nodes: list[Any]) -> list[Any]:
+        """Read nodes one per request, in parallel, None for any that fail."""
+
+        async def read_one(node: Any) -> Any:
+            async with self._read_semaphore:
+                try:
+                    return await node.read_value()
+                except Exception:
+                    return None
+
+        return list(await asyncio.gather(*(read_one(node) for node in nodes)))
+
     async def read_tags(self, addresses: list[str]) -> dict[str, Any]:
-        result = {}
+        result: dict[str, Any] = {}
         if not self._client or not addresses:
             return result
-        batch_failed = False
-        # Split into batches to avoid BadTooManyOperations from the server
-        for i in range(0, len(addresses), self._read_batch_size):
-            batch_addrs = addresses[i : i + self._read_batch_size]
-            nodes = [self._client.get_node(self._resolve_address(addr)) for addr in batch_addrs]
+
+        # Resolve each address on its own, so one badly formed address only blanks
+        # that tag instead of failing the whole poll and dropping the data source.
+        nodes: list[tuple[str, Any]] = []
+        for addr in addresses:
             try:
-                values = await self._client.read_values(nodes)
-                for addr, val in zip(batch_addrs, values):
-                    result[addr] = val
-            except Exception:
+                nodes.append((addr, self._client.get_node(self._resolve_address(addr))))
+            except Exception as e:
+                result[addr] = None
+                if addr not in self._bad_addresses:
+                    self._bad_addresses.add(addr)
+                    logger.warning(
+                        f"OPC UA driver {self.name}: skipping tag address {addr!r}, "
+                        f"it is not a valid OPC UA node id ({e})"
+                    )
+
+        batch_failed = False
+        i = 0
+        while i < len(nodes):
+            batch = nodes[i : i + self._read_batch_size]
+            try:
+                # read_values returns None for nodes with a bad status (e.g. a node that
+                # doesn't exist); it only raises when the whole request fails.
+                values = await self._client.read_values([node for _, node in batch])
+            except Exception as e:
+                if _is_batch_too_large(e) and len(batch) > 1:
+                    smaller = max(1, len(batch) // 2)
+                    logger.warning(
+                        f"OPC UA driver {self.name}: server refused a read of {len(batch)} "
+                        f"tags ({e}), retrying in batches of {smaller}"
+                    )
+                    self._read_batch_size = smaller
+                    continue  # retry the same tags with the smaller batch
                 batch_failed = True
-                # Fallback: if bulk read fails (e.g. one bad node aborts the batch),
-                # read individually so good nodes still return values
-                individual_ok = 0
-                for addr, node in zip(batch_addrs, nodes):
-                    try:
-                        result[addr] = await node.read_value()
-                        individual_ok += 1
-                    except Exception:
-                        result[addr] = None
-                # If zero individual reads succeeded, the session is likely dead
-                if individual_ok == 0:
-                    batch_failed = True
+                self._warn_fallback(len(batch), e)
+                values = await self._read_individually([node for _, node in batch])
+            for (addr, _), val in zip(batch, values):
+                result[addr] = val
+            i += len(batch)
 
         # Track consecutive total failures to detect dead sessions
         if batch_failed and not any(v is not None for v in result.values()):
