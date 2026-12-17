@@ -124,10 +124,15 @@ function groupEntries(entries: [string, unknown][], tags: Tag[]): { group: strin
 }
 
 // ─── Setpoint Editor (structured tag picker, grouped) ───
-export function SetpointEditor({ value, onChange, tags }: {
+// `tags` is the full tag list, used to look up a setting's group, name, type and
+// limits. `pickerTags` (default: `tags`) limits which tags can be picked for a new
+// setting, so a tag hidden by a visibility rule can't be added but a setting that
+// already uses it still keeps its group (issue #196).
+export function SetpointEditor({ value, onChange, tags, pickerTags }: {
   value: Record<string, unknown>;
   onChange: (v: Record<string, unknown>) => void;
   tags: Tag[];
+  pickerTags?: Tag[];
 }) {
   const entries = Object.entries(value);
   const [keypad, setKeypad] = useState<{ key: string; kind: 'numeric' | 'alpha' } | null>(null);
@@ -174,7 +179,7 @@ export function SetpointEditor({ value, onChange, tags }: {
   };
 
   // Only show writable tags labeled "Job Setpoint", grouped by other labels
-  const jobSetpointTags = tags.filter(t =>
+  const jobSetpointTags = (pickerTags ?? tags).filter(t =>
     t.access_mode !== 'read' && !t.name.startsWith('$') &&
     t.labels?.some(l => l.name === 'Job Setpoint')
   );
@@ -229,6 +234,9 @@ export function SetpointEditor({ value, onChange, tags }: {
                   className={inputCls}
                 >
                   <option value="">Select tag…</option>
+                  {tagDef && !jobSetpointTags.includes(tagDef) && (
+                    <option value={tagDef.name}>{tagDef.display_name || tagDef.name}</option>
+                  )}
                   {tagGroups.map(([gName, gTags]) => (
                     <optgroup key={gName} label={gName}>
                       {gTags.map(t => (
@@ -1088,7 +1096,7 @@ export function JobsPage({ user, tagVisibilityMap = {}, tagValues = {} }: Props)
                     title="Description"
                   />
                 </div>
-                <SetpointEditor value={editSetpoints} onChange={setEditSetpoints} tags={visibleTags} />
+                <SetpointEditor value={editSetpoints} onChange={setEditSetpoints} tags={tags} pickerTags={visibleTags} />
                 <ConditionsEditor value={editConditions} onChange={setEditConditions} tags={visibleTags} />
                 <div className="flex gap-3 pt-2">
                   <button
@@ -1112,7 +1120,7 @@ export function JobsPage({ user, tagVisibilityMap = {}, tagValues = {} }: Props)
                 )}
 
                 <h3 className="text-base font-medium text-slate-300 mb-2">Setpoints</h3>
-                <JobSetpointDisplay setpoints={selectedJob.setpoints} tags={visibleTags} />
+                <JobSetpointDisplay setpoints={selectedJob.setpoints} tags={tags} />
 
                 {selectedJob.download_conditions && (() => {
                   const conds = JSON.parse(selectedJob.download_conditions);
