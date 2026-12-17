@@ -28,6 +28,16 @@ _MAX_CONCURRENT_READS = 20
 _READ_BATCH_SIZE = 100
 
 
+def _variant_type_name(variant_type: Any) -> str:
+    """Name of an OPC UA VariantType, e.g. "Double" or "Boolean".
+
+    VariantType is an IntEnum, and on Python 3.11+ str() of an IntEnum gives
+    its number ("11"), not its name, so browse showed numbers (issue #193).
+    """
+    name = getattr(variant_type, "name", None)
+    return name if isinstance(name, str) else str(variant_type)
+
+
 class OpcuaDriver(ProtocolDriver):
     def __init__(self, name: str, config: dict):
         super().__init__(name, config)
@@ -284,7 +294,7 @@ class OpcuaDriver(ProtocolDriver):
                     return {
                         "node_id": node.nodeid.to_string(),
                         "name": display_name.Text,
-                        "data_type": str(data_type),
+                        "data_type": _variant_type_name(data_type),
                     }
                 except Exception:
                     return None
