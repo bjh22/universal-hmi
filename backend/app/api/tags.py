@@ -20,6 +20,10 @@ from app.models.screen import Screen
 from app.models.tag import Tag, TagAccessMode, TagDataType, TagLabel, TagTemplate
 from app.models.user import User, UserRole
 from app.services.tag_engine import tag_engine
+from app.services.tag_io import (
+    CSV_COLUMNS, TAG_FIELDS, TagFieldError, csv_row_labels, csv_row_to_fields,
+    csv_update_allows, tag_to_csv_row,
+)
 
 router = APIRouter(prefix="/api/tags", tags=["tags"], route_class=CommitBeforeResponseRoute)
 
@@ -267,48 +271,23 @@ async def export_tags_csv(
     session: AsyncSession = Depends(get_db),
     _user: User = Depends(require_role(UserRole.ENGINEER, UserRole.DESIGNER)),
 ):
-    """Export all tags as a CSV file."""
+    """Export all tags as a CSV file.
+
+    The columns come from app.services.tag_io, which project export uses too,
+    so every tag setting is in the file. Built-in system tags are left out.
+    """
     result = await session.execute(
-        select(Tag).options(selectinload(Tag.labels)).order_by(Tag.name)
+        select(Tag).options(selectinload(Tag.labels))
+        .where(Tag.is_system != True)  # noqa: E712
+        .order_by(Tag.name)
     )
     tags = result.scalars().all()
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow([
-        "name", "display_name", "description", "data_type", "access_mode",
-        "engineering_units", "display_format", "min_value", "max_value",
-        "deadband", "address", "data_source_id",
-        "trending_enabled", "trending_sample_rate_ms",
-        "alarm_enabled", "alarm_config",
-        "simulation_enabled", "simulation_behavior", "simulation_config",
-        "enum_mapping", "labels",
-    ])
+    writer.writerow(CSV_COLUMNS)
     for tag in tags:
-        label_names = ";".join(l.name for l in tag.labels) if tag.labels else ""
-        writer.writerow([
-            tag.name,
-            tag.display_name or "",
-            tag.description or "",
-            tag.data_type.value if tag.data_type else "",
-            tag.access_mode.value if tag.access_mode else "",
-            tag.engineering_units or "",
-            tag.display_format or "",
-            tag.min_value if tag.min_value is not None else "",
-            tag.max_value if tag.max_value is not None else "",
-            tag.deadband if tag.deadband is not None else "",
-            tag.address or "",
-            tag.data_source_id if tag.data_source_id is not None else "",
-            tag.trending_enabled,
-            tag.trending_sample_rate_ms if tag.trending_sample_rate_ms is not None else "",
-            tag.alarm_enabled,
-            tag.alarm_config or "",
-            tag.simulation_enabled,
-            tag.simulation_behavior or "",
-            tag.simulation_config or "",
-            tag.enum_mapping or "",
-            label_names,
-        ])
+        writer.writerow(tag_to_csv_row(tag))
 
     output.seek(0)
     return StreamingResponse(
@@ -318,15 +297,32 @@ async def export_tags_csv(
     )
 
 
+async def _labels_by_name(session: AsyncSession, names: set[str]) -> dict[str, TagLabel]:
+    """Labels with these names, creating any that don't exist yet."""
+    if not names:
+        return {}
+    result = await session.execute(select(TagLabel).where(TagLabel.name.in_(names)))
+    found = {lbl.name: lbl for lbl in result.scalars().all()}
+    for name in sorted(names - set(found)):
+        lbl = TagLabel(name=name)
+        session.add(lbl)
+        found[name] = lbl
+    return found
+
+
 @router.post("/import/csv")
 async def import_tags_csv(
     body: dict,
     session: AsyncSession = Depends(get_db),
     _user: User = Depends(require_role(UserRole.ENGINEER, UserRole.DESIGNER)),
 ):
-    """Import tags from CSV data.
+    """Import tags from CSV data (rows of the tag CSV export, as objects).
 
     Body: {"tags": [...], "data_source_id": int, "on_conflict": "skip"|"update", "update_fields": ["display_name", ...]}
+
+    Every column of the tag CSV export is read (see app.services.tag_io). A blank
+    cell leaves an existing tag's setting as it is. update_fields limits which
+    settings "update" changes; the keys are listed in tag_io.CSV_UPDATE_GROUPS.
     """
     tags_data = body.get("tags", [])
     default_ds_id = body.get("data_source_id")
@@ -337,48 +333,73 @@ async def import_tags_csv(
         if not ds:
             raise HTTPException(status_code=400, detail=f"Data source {default_ds_id} not found")
 
-    import_names = [td["name"] for td in tags_data]
-    existing_q = await session.execute(select(Tag).where(Tag.name.in_(import_names)))
+    # Read every row first, so a bad value stops the import before anything changes
+    parsed: list[tuple[dict, dict, list[str] | None]] = []
+    for td in tags_data:
+        name = str(td.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            fields = csv_row_to_fields(td)
+        except TagFieldError as e:
+            raise HTTPException(status_code=400, detail=f"Tag {name}: {e}") from e
+        parsed.append(({**td, "name": name}, fields, csv_row_labels(td)))
+
+    import_names = [td["name"] for td, _, _ in parsed]
+    existing_q = await session.execute(
+        select(Tag).options(selectinload(Tag.labels)).where(Tag.name.in_(import_names))
+    )
     existing_map = {t.name: t for t in existing_q.scalars().all()}
+
+    wanted_labels: set[str] = set()
+    for _, _, labels in parsed:
+        wanted_labels.update(labels or [])
+    label_map = await _labels_by_name(session, wanted_labels)
+
+    def row_data_source(td: dict) -> int | None:
+        raw = td.get("data_source_id")
+        if raw not in (None, ""):
+            try:
+                return int(raw)
+            except (TypeError, ValueError) as e:
+                raise HTTPException(status_code=400, detail=f"Tag {td['name']}: data_source_id '{raw}' is not a number") from e
+        return default_ds_id
 
     created, updated, skipped = [], [], []
     seen: set[str] = set()
-    for td in tags_data:
-        existing = existing_map.get(td["name"])
+    for td, fields, labels in parsed:
+        name = td["name"]
+        # Built-in system tags are managed by the app
+        if name.startswith("$"):
+            skipped.append(name)
+            continue
+        existing = existing_map.get(name)
         if existing:
-            if on_conflict != "update":
+            if on_conflict != "update" or existing.is_system:
                 skipped.append(existing)
                 continue
-            if not update_fields or "display_name" in update_fields:
-                existing.display_name = td.get("display_name") or td.get("description") or existing.display_name
-            if not update_fields or "description" in update_fields:
-                existing.description = td.get("description") or existing.description
-            if not update_fields or "data_type" in update_fields:
-                existing.data_type = TagDataType(td.get("data_type", "float"))
-            if not update_fields or "access_mode" in update_fields:
-                existing.access_mode = TagAccessMode(td.get("access_mode", "read"))
-            if not update_fields or "address" in update_fields:
-                existing.address = td.get("address") or existing.address
-            if not update_fields or "engineering_units" in update_fields:
-                existing.engineering_units = td.get("engineering_units") or existing.engineering_units
-            ds = td.get("data_source_id") or default_ds_id
+            if csv_update_allows("display_name", update_fields) and "display_name" not in fields and "description" in fields:
+                # Older CSVs put the display name in the description column
+                fields["display_name"] = fields["description"]
+            for key, value in fields.items():
+                if csv_update_allows(key, update_fields):
+                    setattr(existing, key, value)
+            ds = row_data_source(td)
             if ds is not None:
                 existing.data_source_id = ds
+            if labels is not None and csv_update_allows("labels", update_fields):
+                existing.labels = [label_map[n] for n in labels]
             updated.append(existing)
         else:
-            if td["name"] in seen:
+            if name in seen:
                 continue
-            seen.add(td["name"])
-            tag = Tag(
-                name=td["name"],
-                display_name=td.get("display_name") or td.get("description"),
-                description=td.get("description"),
-                data_type=TagDataType(td.get("data_type", "float")),
-                address=td.get("address"),
-                data_source_id=td.get("data_source_id") or default_ds_id,
-                access_mode=TagAccessMode(td.get("access_mode", "read")),
-                engineering_units=td.get("engineering_units"),
-            )
+            seen.add(name)
+            values = {f.name: f.default for f in TAG_FIELDS}
+            values.update(fields)
+            if not values.get("display_name"):
+                values["display_name"] = values.get("description")
+            tag = Tag(name=name, data_source_id=row_data_source(td), **values)
+            tag.labels = [label_map[n] for n in labels or []]
             session.add(tag)
             created.append(tag)
     await session.flush()

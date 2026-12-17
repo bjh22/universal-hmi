@@ -18,6 +18,12 @@ from app.models.project import Project
 from app.models.alarm import Alarm, AlarmHistory
 from app.models.screen import Screen, ScreenTemplate
 from app.models.tag import Tag, TagLabel, TagTemplate, tag_label_assignments
+from app.services.tag_io import (
+    TagFieldError,
+    snapshot_fields_to_columns,
+    snapshot_tag_defaults,
+    tag_to_snapshot_fields,
+)
 from app.models.app_setting import AppSetting
 from app.models.downtime_annotation import DowntimeAnnotation
 from app.models.reason_code import ReasonCode
@@ -277,6 +283,11 @@ def _build_changes(current: dict, saved: dict) -> list[dict]:
     for key, label in section_labels.items():
         cur_items = current.get(key, [])
         sav_items = saved.get(key, [])
+        if key == "tags":
+            # A project saved before a tag setting was added has no value for it.
+            # Count that as the default, so the project doesn't look changed.
+            defaults = snapshot_tag_defaults()
+            sav_items = [{**defaults, **item} for item in sav_items]
         diff = _diff_named_list(cur_items, sav_items)
         if diff:
             changes.append({"section": label, **diff})
@@ -546,27 +557,17 @@ async def _build_snapshot(session: AsyncSession, project: Project) -> dict:
     tag_result = await session.execute(select(Tag).where(Tag.is_system != True).order_by(Tag.name))
     tags = []
     for tag in tag_result.scalars().all():
+        # Tag settings come from tag_io, shared with the tag CSV export, so a new
+        # tag setting is saved in project files too.
+        settings = tag_to_snapshot_fields(tag)
         tags.append({
             "name": tag.name,
-            "display_name": tag.display_name,
-            "description": tag.description,
+            "display_name": settings.pop("display_name"),
+            "description": settings.pop("description"),
             "data_source_name": ds_id_map.get(tag.data_source_id),
-            "address": tag.address,
-            "data_type": tag.data_type.value,
-            "access_mode": tag.access_mode.value,
-            "engineering_units": tag.engineering_units,
-            "display_format": tag.display_format,
-            "min_value": tag.min_value,
-            "max_value": tag.max_value,
-            "deadband": tag.deadband,
-            "trending_enabled": tag.trending_enabled,
-            "trending_sample_rate_ms": tag.trending_sample_rate_ms,
-            "alarm_enabled": tag.alarm_enabled,
-            "alarm_config": _safe_json_parse(tag.alarm_config),
-            "simulation_enabled": tag.simulation_enabled,
-            "simulation_behavior": tag.simulation_behavior.value if tag.simulation_behavior else None,
-            "simulation_config": _safe_json_parse(tag.simulation_config),
-            "enum_mapping": _safe_json_parse(tag.enum_mapping),
+            # Same key order as older project files, so saved files diff cleanly
+            "address": settings.pop("address"),
+            **settings,
             "labels": [lbl.name for lbl in tag.labels],
         })
 
@@ -1176,38 +1177,30 @@ async def _import_tags(
         tag_name = tag_data["name"]
         # Skip system tags — they are managed by the engine
         if tag_name.startswith("$"):
-            result_obj.skipped += 1
+            result.skipped += 1
             continue
         ds_id = all_ds.get(tag_data.get("data_source_name")) if tag_data.get("data_source_name") else None
+        if "display_name" not in tag_data:
+            # Older project files kept the display name in "description"
+            # and the description in "long_description"
+            tag_data = {
+                **tag_data,
+                "display_name": tag_data.get("description"),
+                "description": tag_data.get("long_description"),
+            }
+        try:
+            columns = snapshot_fields_to_columns(tag_data)
+        except TagFieldError as e:
+            raise HTTPException(status_code=400, detail=f"Tag {tag_name}: {e}") from e
 
         if tag_name in existing:
             tag_id, _ = existing[tag_name]
             if conflict_mode == "overwrite":
                 tag = await session.get(Tag, tag_id)
                 if tag:
-                    if "display_name" in tag_data:
-                        tag.display_name = tag_data.get("display_name")
-                        tag.description = tag_data.get("description")
-                    else:
-                        tag.display_name = tag_data.get("description")
-                        tag.description = tag_data.get("long_description")
+                    for key, value in columns.items():
+                        setattr(tag, key, value)
                     tag.data_source_id = ds_id
-                    tag.address = tag_data.get("address")
-                    tag.data_type = tag_data.get("data_type", "float")
-                    tag.access_mode = tag_data.get("access_mode", "read")
-                    tag.engineering_units = tag_data.get("engineering_units")
-                    tag.display_format = tag_data.get("display_format")
-                    tag.min_value = tag_data.get("min_value")
-                    tag.max_value = tag_data.get("max_value")
-                    tag.deadband = tag_data.get("deadband")
-                    tag.trending_enabled = tag_data.get("trending_enabled", False)
-                    tag.trending_sample_rate_ms = tag_data.get("trending_sample_rate_ms")
-                    tag.alarm_enabled = tag_data.get("alarm_enabled", False)
-                    tag.alarm_config = json.dumps(tag_data["alarm_config"]) if tag_data.get("alarm_config") else None
-                    tag.simulation_enabled = tag_data.get("simulation_enabled", False)
-                    tag.simulation_behavior = tag_data.get("simulation_behavior")
-                    tag.simulation_config = json.dumps(tag_data["simulation_config"]) if tag_data.get("simulation_config") else None
-                    tag.enum_mapping = json.dumps(tag_data["enum_mapping"]) if tag_data.get("enum_mapping") else None
                     tag.project_id = pid
                     # Re-assign labels: clear existing, add new
                     await session.execute(
@@ -1223,34 +1216,11 @@ async def _import_tags(
             else:
                 result.skipped += 1
         else:
-            if "display_name" in tag_data:
-                dn_val = tag_data.get("display_name")
-                desc_val = tag_data.get("description")
-            else:
-                dn_val = tag_data.get("description")
-                desc_val = tag_data.get("long_description")
             tag = Tag(
                 name=tag_name,
-                display_name=dn_val,
-                description=desc_val,
                 data_source_id=ds_id,
-                address=tag_data.get("address"),
-                data_type=tag_data.get("data_type", "float"),
-                access_mode=tag_data.get("access_mode", "read"),
-                engineering_units=tag_data.get("engineering_units"),
-                display_format=tag_data.get("display_format"),
-                min_value=tag_data.get("min_value"),
-                max_value=tag_data.get("max_value"),
-                deadband=tag_data.get("deadband"),
-                trending_enabled=tag_data.get("trending_enabled", False),
-                trending_sample_rate_ms=tag_data.get("trending_sample_rate_ms"),
-                alarm_enabled=tag_data.get("alarm_enabled", False),
-                alarm_config=json.dumps(tag_data["alarm_config"]) if tag_data.get("alarm_config") else None,
-                simulation_enabled=tag_data.get("simulation_enabled", False),
-                simulation_behavior=tag_data.get("simulation_behavior"),
-                simulation_config=json.dumps(tag_data["simulation_config"]) if tag_data.get("simulation_config") else None,
-                enum_mapping=json.dumps(tag_data["enum_mapping"]) if tag_data.get("enum_mapping") else None,
                 project_id=pid,
+                **columns,
             )
             session.add(tag)
             await session.flush()

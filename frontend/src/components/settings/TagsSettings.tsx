@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Search, Download, Plus, Pencil, Trash2, Upload, X, FolderSearch, Tag as TagIcon, CheckSquare, Square, MinusSquare, Filter, Columns3, ChevronRight, ChevronDown, Folder, FolderOpen, Loader2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { parseCSV } from '../../lib/csvParser';
+import { HMI_CSV_UPDATE_FIELDS, PLC_UPDATE_FIELDS, DEFAULT_UPDATE_FIELD_KEYS } from '../../lib/tagImportFields';
 import { InlineTagValue, DeleteConfirmDialog, Field, inputCls, EMPTY_TAG, LABEL_COLORS, EnumMappingEditor, parseAlarmConfig, FaultHelpConfig } from './shared';
 import { parseVisibilityConditions } from '../../lib/tagVisibility';
 import { pickLabelColor } from '../../lib/labelColor';
@@ -858,7 +859,7 @@ function TagImportDialog({ dataSources, existingTagNames, onImportCsv, onImportC
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
   const [conflictMode, setConflictMode] = useState<ImportConflictMode>('skip');
-  const [updateFields, setUpdateFields] = useState<Set<string>>(new Set(['display_name', 'description', 'data_type', 'access_mode', 'address', 'enum_mapping', 'engineering_units']));
+  const [updateFields, setUpdateFields] = useState<Set<string>>(new Set(DEFAULT_UPDATE_FIELD_KEYS));
   const [filterText, setFilterText] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -1065,7 +1066,7 @@ function TagImportDialog({ dataSources, existingTagNames, onImportCsv, onImportC
   const fileAccept = format === 'codesys_xml' ? '.xml' : '.csv,.CSV';
 
   const formatInfo: Record<ImportFormat, { label: string; desc: string }> = {
-    hmi_csv: { label: 'HMI CSV', desc: 'CSV with header row. Columns: name, description (Display Name), data_type, access_mode, engineering_units, min_value, max_value, address' },
+    hmi_csv: { label: 'HMI CSV', desc: 'CSV with header row, as made by Export. Needs a name column; any other tag setting column (display_name, data_type, address, alarm_config, labels and so on) is read too. Blank cells leave an existing tag as it is.' },
     codesys_xml: { label: 'CODESYS XML', desc: 'CODESYS symbol configuration XML exported from the PLC IDE. Structures, function blocks, enums, and arrays are expanded into flat tags.' },
     rslogix500: { label: 'RSLogix 500', desc: 'RSLogix 500 database CSV export. Addresses are mapped to typed tags grouped by data file (B=Bits, N=Integers, F=Floats, T=Timers, C=Counters).' },
   };
@@ -1326,15 +1327,7 @@ function TagImportDialog({ dataSources, existingTagNames, onImportCsv, onImportC
             {conflictMode === 'update' && (
               <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1">
                 <span className="text-xs text-[var(--hmi-text-muted)] w-full mb-0.5">Fields to update:</span>
-                {[
-                  { key: 'display_name', label: 'Display Name' },
-                  ...(format === 'hmi_csv' ? [{ key: 'description', label: 'Description' }] : []),
-                  { key: 'data_type', label: 'Data Type' },
-                  { key: 'access_mode', label: 'Access Mode' },
-                  { key: 'address', label: 'Address' },
-                  ...(format === 'codesys_xml' ? [{ key: 'enum_mapping', label: 'Enum Mapping' }] : []),
-                  ...(format === 'hmi_csv' ? [{ key: 'engineering_units', label: 'Units' }] : []),
-                ].map(f => (
+                {(format === 'hmi_csv' ? HMI_CSV_UPDATE_FIELDS : PLC_UPDATE_FIELDS[format]).map(f => (
                   <label key={f.key} className="flex items-center gap-1.5 text-xs cursor-pointer">
                     <input
                       type="checkbox"

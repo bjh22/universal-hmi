@@ -1455,6 +1455,7 @@ This is the complete list of HTTP endpoints the backend provides. The browser UI
 | GET | `/api/tags/` | List all tags |
 | GET | `/api/tags/values` | Current tag values (snapshot) |
 | POST | `/api/tags/values/{name}/write` | Write a value to a tag |
+| GET | `/api/tags/export/csv` | Export tags as HMI CSV |
 | POST | `/api/tags/import/csv` | Import tags from HMI CSV |
 | POST | `/api/tags/import/codesys` | Import tags from CODESYS XML |
 | POST | `/api/tags/import/codesys/preview` | Preview CODESYS import |
@@ -1462,6 +1463,8 @@ This is the complete list of HTTP endpoints the backend provides. The browser UI
 | POST | `/api/tags/import/rslogix500/preview` | Preview RSLogix 500 import |
 | POST | `/api/tags/bulk/delete` | Bulk delete tags |
 | POST | `/api/tags/bulk/update` | Bulk update tag fields |
+
+Adding a tag setting: add the column to `Tag`, then to `TAG_FIELDS` in `backend/app/services/tag_io.py` (and a sample value in `backend/tests/unit/tag_io_samples.py`). The tag CSV export/import and project save/load/export/import all read that list. `tests/unit/test_tag_io_fields.py` fails when a `Tag` column is in neither `TAG_FIELDS` nor `TAG_COLUMNS_NOT_EXPORTED`, and checks that the import dialog's choices in `frontend/src/lib/tagImportFields.ts` match `CSV_UPDATE_GROUPS`.
 
 ### Screens
 
