@@ -4,6 +4,7 @@ import { api } from '../../lib/api';
 import { parseCSV } from '../../lib/csvParser';
 import { InlineTagValue, DeleteConfirmDialog, Field, inputCls, EMPTY_TAG, LABEL_COLORS, EnumMappingEditor, parseAlarmConfig, FaultHelpConfig } from './shared';
 import { parseVisibilityConditions } from '../../lib/tagVisibility';
+import { pickLabelColor } from '../../lib/labelColor';
 import { buildTagTree, getDescendantTags, getMatchingPaths, countDescendantTags } from '../../lib/tagTree';
 import type { TagTreeNode } from '../../lib/tagTree';
 import type { Tag, TagLabel, DataSourceData, BrowsedTag, BrowsedNode, ImportPreviewTag, ImportConflictMode, TagValue, VisibilityCondition } from '../../types';
@@ -188,7 +189,7 @@ export function TagDialog({ tag, dataSources, allLabels, allTags, onSave, onClos
     if (!trimmedSearch || creatingLabel) return;
     setCreatingLabel(true);
     try {
-      const color = LABEL_COLORS[allLabels.length % LABEL_COLORS.length];
+      const color = pickLabelColor(LABEL_COLORS, allLabels.map(l => l.color));
       const newLabel = await api.createTagLabel({ name: trimmedSearch, color });
       setForm(f => { const labels: TagLabel[] = [...(f.labels || []), newLabel]; return { ...f, labels }; });
       setLabelSearch('');
@@ -196,7 +197,7 @@ export function TagDialog({ tag, dataSources, allLabels, allTags, onSave, onClos
       onLabelCreated?.();
     } catch { /* label creation failed */ }
     setCreatingLabel(false);
-  }, [trimmedSearch, creatingLabel, allLabels.length, onLabelCreated]);
+  }, [trimmedSearch, creatingLabel, allLabels, onLabelCreated]);
 
   const toggleLabel = useCallback((label: TagLabel) => {
     setForm(f => {
@@ -2172,8 +2173,25 @@ export function TagsSettings({ tags, dataSources, allLabels, tagValues, canManag
     }
   }, [deleteLabelTarget, loadLabels, loadTags]);
 
+  const canEditTag = (tag: Tag) => canManage && !tag.is_system;
+
+  // Clicking a tag's row opens its edit dialog (#197). Clicks on the row's own
+  // controls (checkbox, live value, edit/delete buttons) keep doing their job,
+  // and clicks inside a pop-up a row control opened (rendered in a portal, so
+  // outside the row in the page) never open the dialog.
+  const openTagFromRow = (e: React.MouseEvent<HTMLTableRowElement>, tag: Tag) => {
+    const target = e.target as HTMLElement;
+    if (!e.currentTarget.contains(target)) return;
+    if (target.closest('button, input, select, textarea, a, label, [role="button"], [data-row-control]')) return;
+    if (window.getSelection()?.toString()) return;
+    setEditTag(tag);
+  };
+
   return (
     <div>
+      {/* Toolbar: search, filters, actions and the bulk action bar stay at the top
+          of the screen while the tag list scrolls (#198). */}
+      <div data-testid="tags-toolbar" className="sticky top-0 z-20 -mx-1 px-1 pt-1 pb-0.5 bg-[var(--hmi-bg-body)]">
       {/* Search & Filter Bar */}
       <div className="flex gap-3 mb-2 flex-wrap items-center">
         <div className="relative flex-1 max-w-sm">
@@ -2359,6 +2377,8 @@ export function TagsSettings({ tags, dataSources, allLabels, tagValues, canManag
         </div>
       )}
 
+      </div>
+
       {/* Tag Table */}
       <div className="bg-[var(--hmi-bg-elevated)] rounded-xl border border-[var(--hmi-border)] overflow-hidden">
         <div className="overflow-x-auto">
@@ -2398,7 +2418,9 @@ export function TagsSettings({ tags, dataSources, allLabels, tagValues, canManag
                   return (
                     <tr
                       key={tag.id}
-                      className={`border-b border-[var(--hmi-border)]/50 hover:bg-[var(--hmi-bg-input)]/30 ${selectedTagIds.has(tag.id) ? 'bg-[var(--hmi-accent-bg)]' : ''}`}
+                      data-testid={`tag-row-${tag.id}`}
+                      onClick={canEditTag(tag) ? e => openTagFromRow(e, tag) : undefined}
+                      className={`border-b border-[var(--hmi-border)]/50 hover:bg-[var(--hmi-bg-input)]/30 ${canEditTag(tag) ? 'cursor-pointer' : ''} ${selectedTagIds.has(tag.id) ? 'bg-[var(--hmi-accent-bg)]' : ''}`}
                     >
                       {canManage && (
                         <td className="w-10 px-3 py-2">
@@ -2578,7 +2600,7 @@ export function TagsSettings({ tags, dataSources, allLabels, tagValues, canManag
           <h2 className="text-sm font-semibold text-[var(--hmi-text-secondary)] flex items-center gap-1.5"><TagIcon size={14} /> Labels</h2>
           {canManage && (
             <button
-              onClick={() => setEditLabel({ name: '', color: LABEL_COLORS[allLabels.length % LABEL_COLORS.length], description: '' })}
+              onClick={() => setEditLabel({ name: '', color: pickLabelColor(LABEL_COLORS, allLabels.map(l => l.color)), description: '' })}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--hmi-bg-input)] hover:bg-[var(--hmi-border-subtle)] text-[var(--hmi-text-secondary)] rounded-lg text-xs font-medium"
             >
               <Plus size={14} /> New Label

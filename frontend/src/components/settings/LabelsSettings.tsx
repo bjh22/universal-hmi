@@ -3,6 +3,7 @@ import { Plus, Pencil, Trash2, X, Tag as TagIcon } from 'lucide-react';
 import { api } from '../../lib/api';
 import { DeleteConfirmDialog, Field, inputCls, LABEL_COLORS } from './shared';
 import type { TagLabel } from '../../types';
+import { pickLabelColor } from '../../lib/labelColor';
 
 export interface LabelsSettingsProps {
   allLabels: TagLabel[];
@@ -47,7 +48,7 @@ export function LabelsSettings({ allLabels, canManage, loadLabels, loadTags }: L
         <h2 className="text-sm font-semibold text-[var(--hmi-text-secondary)] flex items-center gap-1.5"><TagIcon size={14} /> Labels</h2>
         {canManage && (
           <button
-            onClick={() => setEditLabel({ name: '', color: LABEL_COLORS[allLabels.length % LABEL_COLORS.length], description: '' })}
+            onClick={() => setEditLabel({ name: '', color: pickLabelColor(LABEL_COLORS, allLabels.map(l => l.color)), description: '' })}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-[var(--hmi-bg-input)] hover:bg-[var(--hmi-border-subtle)] text-[var(--hmi-text-secondary)] rounded-lg text-xs font-medium"
           >
             <Plus size={14} /> New Label
