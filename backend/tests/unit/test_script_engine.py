@@ -136,20 +136,69 @@ class TestScriptErrors:
 
 
 class TestScriptTimeout:
-    async def test_long_loop_times_out(self, engine, monkeypatch):
-        # Shrink timeout so the test is fast
+    @pytest.fixture(autouse=True)
+    def short_timeout(self, monkeypatch):
+        # Shrink timeout so the tests are fast
         from app.core import config as config_mod
         monkeypatch.setattr(config_mod.settings, "script_timeout_seconds", 0.1)
 
-        # Busy-wait loop that ignores timing — only the asyncio.wait_for wrapper kills it
-        # (Note: because exec runs in a thread, the thread continues briefly after
-        # wait_for fires, but execute_script returns the timeout result immediately.)
+    async def test_long_loop_times_out(self, engine):
         result = await execute_script(
             "x = 0\nwhile True:\n    x += 1",
             engine,
         )
         assert result["success"] is False
         assert "timed out" in result["error"].lower() or "timeout" in result["error"].lower()
+
+    async def test_timed_out_scripts_stop_and_free_their_threads(self, engine):
+        """A script past its limit must stop running, not just be reported as timed out.
+        Before, two runaway scripts filled both script threads for good, and every
+        later script then timed out too."""
+        import time
+
+        for _ in range(3):
+            result = await execute_script("while True:\n    pass", engine)
+            assert result["success"] is False
+
+        started = time.monotonic()
+        result = await execute_script("write_tag('Tank.Level', 7)", engine)
+        assert result["success"] is True, result
+        assert time.monotonic() - started < 1
+        assert engine.get_value("Tank.Level").value == 7.0
+
+    async def test_script_cannot_catch_the_timeout(self, engine):
+        script = (
+            "while True:\n"
+            "    try:\n"
+            "        while True:\n"
+            "            pass\n"
+            "    except Exception:\n"
+            "        pass\n"
+        )
+        result = await execute_script(script, engine)
+        assert result["success"] is False
+        result = await execute_script("x = 1", engine)
+        assert result["success"] is True
+
+    async def test_loop_inside_a_script_function_times_out(self, engine):
+        script = "def spin():\n    while True:\n        pass\nspin()\n"
+        result = await execute_script(script, engine)
+        assert result["success"] is False
+        assert "timed out" in result["error"].lower()
+        result = await execute_script("x = 1", engine)
+        assert result["success"] is True
+
+
+class TestRangeLimit:
+    async def test_normal_range_works(self, engine):
+        result = await execute_script("write_tag('Tank.Level', sum(range(1000)))", engine)
+        assert result["success"] is True
+        assert engine.get_value("Tank.Level").value == 499500
+
+    async def test_huge_range_is_refused(self, engine):
+        result = await execute_script("x = sum(range(10**12))", engine)
+        assert result["success"] is False
+        assert "range" in result["error"].lower()
 
 
 class TestSafeBuiltinsSurface:

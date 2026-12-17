@@ -8,6 +8,8 @@ loads each shipped integration without raising.
 
 import json
 
+import httpx
+
 import pytest
 from fastapi import APIRouter, FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -152,9 +154,12 @@ class TestStartStop:
         assert db_int.status == IntegrationStatus.RUNNING.value
         assert db_int.status_message is None
 
-        # Router was mounted on app
-        paths = [r.path for r in fastapi_app.routes]
-        assert any("/api/fake/ping" in p for p in paths)
+        # Router was mounted on app: ask the app for the route rather than reading
+        # app.routes, whose layout changes between FastAPI versions
+        transport = httpx.ASGITransport(app=fastapi_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/fake/ping")
+        assert resp.status_code == 200
 
     async def test_start_broken_records_error_status(self, manager, db_session, fastapi_app):
         db_int = Integration(

@@ -14,6 +14,8 @@ import datetime
 import json
 import math
 import re
+import sys
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -59,6 +61,29 @@ SAFE_BUILTINS = {
     "print": print,
 }
 
+# Largest range() a script may make. A range is looped over by built-in functions
+# such as sum() in C code, where the time limit can't stop it, so a huge range
+# could keep a script thread busy for hours.
+MAX_RANGE_LENGTH = 1_000_000
+
+
+def _limited_range(*args):
+    r = range(*args)
+    if len(r) > MAX_RANGE_LENGTH:
+        raise ValueError(f"range() is limited to {MAX_RANGE_LENGTH:,} items in scripts")
+    return r
+
+
+SAFE_BUILTINS["range"] = _limited_range
+
+# File name given to script code, so the time limit only watches script lines
+_SCRIPT_FILENAME = "<script>"
+
+
+class ScriptTimeout(BaseException):
+    """Raised inside a script that ran past its time limit. A BaseException, so
+    the script's own `except Exception:` can't catch it and keep running."""
+
 
 class ScriptContext:
     """Provides a safe API for scripts to interact with the system. Scripts can only
@@ -86,13 +111,21 @@ class ScriptContext:
 # exec() is a blocking call — if it ran directly in the async event loop, it would
 # freeze the ENTIRE server (no HTTP requests, no WebSocket updates) until the script
 # finishes. By offloading to a thread, the event loop stays responsive.
+#
+# A thread can't be killed from outside, so the time limit is enforced inside the
+# script's own thread (see _run_script). Without that, a script stuck in a loop
+# would keep its thread busy forever, and two of them would block every script.
 _executor = ThreadPoolExecutor(max_workers=2)
+
+# Extra time the asyncio wait gives a script after its limit, so the script's
+# thread normally stops itself first and frees its slot.
+_TIMEOUT_GRACE_SECONDS = 1.0
 
 
 def shutdown_executor():
     """Shut down the script executor. Called during app shutdown to release
     thread resources cleanly and avoid leaked-resource warnings."""
-    _executor.shutdown(wait=False)
+    _executor.shutdown(wait=False, cancel_futures=True)
 
 
 async def execute_script(
@@ -119,24 +152,50 @@ async def execute_script(
     if context_vars:
         script_globals.update(context_vars)
 
-    loop = asyncio.get_event_loop()
+    timeout = settings.script_timeout_seconds
+    loop = asyncio.get_running_loop()
     try:
-        # asyncio.wait_for wraps the executor call with a timeout (default 5 seconds).
-        # This kills scripts that run too long (e.g., infinite loops like "while True"),
-        # preventing them from hanging the server indefinitely.
+        # The script stops itself when it runs past the limit (see _run_script).
+        # asyncio.wait_for is the backstop, so the caller never waits much longer
+        # than the limit even if the script is stuck in a long built-in call.
         await asyncio.wait_for(
-            loop.run_in_executor(_executor, _run_script, script, script_globals),
-            timeout=settings.script_timeout_seconds,
+            loop.run_in_executor(_executor, _run_script, script, script_globals, timeout),
+            timeout=timeout + _TIMEOUT_GRACE_SECONDS,
         )
         return {"success": True, "audit_entries": ctx.audit_entries}
-    except TimeoutError:
+    except (TimeoutError, ScriptTimeout):
         return {"success": False, "error": "Script execution timed out"}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
-def _run_script(script: str, globals_dict: dict):
+def _run_script(script: str, globals_dict: dict, timeout: float | None = None):
     # exec() executes arbitrary Python code — normally very dangerous, but the
     # restricted globals_dict (with SAFE_BUILTINS replacing __builtins__) limits
     # what the script can do. It can only use whitelisted functions and modules.
-    exec(script, globals_dict)  # noqa: S102
+    code = compile(script, _SCRIPT_FILENAME, "exec")
+    if timeout is None:
+        exec(code, globals_dict)  # noqa: S102
+        return
+
+    # Stop the script once it runs past its limit. A trace function runs before
+    # each line of script code (only script code, not the app functions it calls)
+    # and raises ScriptTimeout there, which ends the script and frees this thread.
+    deadline = time.monotonic() + timeout
+
+    def check_line(frame, event, arg):
+        if event == "line" and time.monotonic() > deadline:
+            raise ScriptTimeout()
+        return check_line
+
+    def on_call(frame, event, arg):
+        if frame.f_code.co_filename == _SCRIPT_FILENAME:
+            return check_line
+        return None
+
+    previous = sys.gettrace()
+    sys.settrace(on_call)
+    try:
+        exec(code, globals_dict)  # noqa: S102
+    finally:
+        sys.settrace(previous)
