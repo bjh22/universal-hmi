@@ -214,10 +214,19 @@ async def download_job(
     # Check download conditions if any
     if job.download_conditions:
         conditions = json.loads(job.download_conditions)
-        for cond in conditions.get("guards", []):
+        guards = conditions.get("guards", [])
+        # The machine's values at this moment (one read of just the guard tags)
+        current = await tag_engine.read_now([g.get("tag") for g in guards if g.get("tag")])
+        for cond in guards:
             tag_name = cond.get("tag")
             expected = cond.get("value")
-            tv = tag_engine.get_value(tag_name)
+            tv = current.get(tag_name)
+            if tv and tv.quality == "bad":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Download condition could not be checked: {tag_name} "
+                           f"could not be read from the machine",
+                )
             if tv and str(tv.value) != str(expected):
                 raise HTTPException(
                     status_code=400,
@@ -286,9 +295,17 @@ async def upload_from_machine(
     """Capture current tag values as a new job."""
     name = body.get("name", "Uploaded Job")
     tag_names = body.get("tag_names", [])
+    # The machine's values at this moment (one read of just these tags)
+    current = await tag_engine.read_now(tag_names)
+    unread = [tn for tn, tv in current.items() if tv.value is None and tv.quality == "bad"]
+    if unread:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Job not captured: could not read {', '.join(unread)} from the machine",
+        )
     setpoints = {}
     for tn in tag_names:
-        tv = tag_engine.get_value(tn)
+        tv = current.get(tn)
         if tv:
             setpoints[tn] = tv.value
 

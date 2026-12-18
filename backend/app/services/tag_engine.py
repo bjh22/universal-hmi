@@ -441,6 +441,49 @@ class TagEngine:
             return self._get_system_tag(tag_name)
         return self._values.get(tag_name)
 
+    async def read_now(self, tag_names: Iterable[str]) -> dict[str, TagValue]:
+        """Values for a button press that acts on them (job download guards, upload
+        from machine). Tags on a data source that can read directly (OPC UA's
+        read_tags_direct) are read from the device at this moment, in one batched read
+        per data source; other tags come from the live table. A tag that could not be
+        read comes back with value None and quality bad; unknown tags are left out.
+
+        Nothing is stored: the live table keeps following the subscription, and these
+        are one read per press, not polling."""
+        result: dict[str, TagValue] = {}
+        direct: dict[int, dict[str, list[str]]] = {}
+        for name in tag_names:
+            tv = self.get_value(name)
+            if tv is None:
+                continue
+            result[name] = tv
+            tag = self._tags.get(name)
+            if (not tag or not tag.data_source_id or not tag.address
+                    or tag.simulation_enabled or not self._driver_manager):
+                continue
+            driver = self._driver_manager.get_driver(tag.data_source_id)
+            if driver is not None and hasattr(driver, "read_tags_direct"):
+                direct.setdefault(tag.data_source_id, {}).setdefault(tag.address, []).append(name)
+        for ds_id, by_address in direct.items():
+            driver = self._driver_manager.get_driver(ds_id)
+            try:
+                if not driver.connected:
+                    raise ConnectionError("not connected")
+                values = await driver.read_tags_direct(list(by_address))
+            except Exception as e:
+                logger.warning("Reading %d tag(s) from data source %s failed: %s",
+                               len(by_address), ds_id, e)
+                values = {}
+            for address, names in by_address.items():
+                value = values.get(address)
+                for name in names:
+                    live = result[name]
+                    now = TagValue(live.tag_id, name, value, live.data_type, live.description,
+                                   live.display_name, live.engineering_units, live.display_format)
+                    now.quality = "good" if value is not None else "bad"
+                    result[name] = now
+        return result
+
     def get_all_values(self) -> dict[str, dict]:
         # Build cached snapshot of regular tags
         if self._snapshot_cache is not None:
