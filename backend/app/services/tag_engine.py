@@ -21,6 +21,7 @@ import math
 import random
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy import select, text
@@ -30,6 +31,23 @@ from app.models.tag import SimulationBehavior, Tag, TagAccessMode, TagDataType
 from app.utils import iso_z
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    """Outcome of TagEngine.write_value().
+
+    Truthy only when the value really got where it was going: to the PLC for a
+    tag read from a data source, or into the in-memory store for an internal or
+    simulated tag. When it is falsy, `error` says why and the in-memory value is
+    left as it was, so the screen keeps showing what the machine actually has.
+    """
+    ok: bool
+    error: str | None = None
+    not_found: bool = False
+
+    def __bool__(self) -> bool:
+        return self.ok
 
 # System tag definitions — seeded into the database so they appear in TagPicker
 # autocomplete. Values are computed dynamically by _get_system_tag().
@@ -395,37 +413,54 @@ class TagEngine:
             case _:
                 return value
 
-    async def write_value(self, tag_name: str, value) -> bool:
-        """Write a tag value. If the tag is connected to real hardware (has a
-        data_source_id), the write is routed through the appropriate protocol driver
-        (OPC-UA, Modbus, etc.) to actually change the value on the PLC/device.
-        For simulated tags, it just updates the in-memory store.
+    async def write_value(self, tag_name: str, value) -> WriteResult:
+        """Write a tag value. If the tag is read from real hardware (it has a
+        data_source_id and address and isn't in simulation), the write is routed
+        through the protocol driver (OPC-UA, Modbus, etc.) and only counts as
+        done once the driver confirms it. If the data source isn't running, is
+        disconnected, or the driver reports a failure, nothing is changed and the
+        result says why. Internal and simulated tags just update the in-memory store.
         """
         tag = self._tags.get(tag_name)
         if tag is None:
-            return False
-        # If tag is backed by a data source, write the raw value through the
-        # driver — the driver reads the node's actual type (e.g. OPC-UA
-        # VariantType) and handles conversion itself.  Coercing to the HMI
-        # tag's data_type first would truncate (e.g. float→int loses decimals).
+            return WriteResult(False, "Tag not found", not_found=True)
         if tag.data_source_id and tag.address and self._driver_manager:
+            # Write the raw value through the driver: it reads the node's actual
+            # type (e.g. OPC-UA VariantType) and handles conversion itself.
+            # Coercing to the HMI tag's data_type first would truncate
+            # (e.g. float->int loses decimals).
             driver = self._driver_manager.get_driver(tag.data_source_id)
-            if driver and driver.connected:
+            error = None
+            if driver is None:
+                error = "data source is not running"
+            elif not driver.connected:
+                error = "data source is disconnected"
+            else:
                 try:
-                    await driver.write_tag(tag.address, value)
+                    if not await driver.write_tag(tag.address, value):
+                        error = "the device rejected the write"
                 except Exception as e:
-                    logger.warning(f"Driver write failed for {tag_name}: {e}")
+                    error = f"write failed: {e}"
+            if error:
+                if tag.simulation_enabled:
+                    # A simulated tag isn't read from the device, so the device
+                    # write is best effort and the simulated value still changes.
+                    logger.debug("Device write skipped for simulated tag %s: %s", tag_name, error)
+                else:
+                    logger.warning("Write to %s not done: %s", tag_name, error)
+                    return WriteResult(False, error)
         # Coerce for in-memory store only
         try:
             value = self._coerce_value(value, tag.data_type.value)
         except (ValueError, TypeError):
             pass
-        result = self.set_value(tag_name, value)
+        if not self.set_value(tag_name, value):
+            return WriteResult(False, "Tag not found", not_found=True)
         # Buffer persistence for internal (nonvolatile) tags — the periodic
         # flush loop writes all dirty values in a single transaction every 5s.
-        if result and self._is_internal_tag(tag):
+        if self._is_internal_tag(tag):
             self._mark_persist_dirty(tag.id, value)
-        return result
+        return WriteResult(True)
 
     @staticmethod
     def _log_task_exception(task: asyncio.Task):

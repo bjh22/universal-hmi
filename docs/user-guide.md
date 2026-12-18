@@ -348,9 +348,10 @@ Jobs (also called recipes in some HMI systems) define sets of machine setpoints 
 3. Click **Download**.
 4. The system checks all download conditions:
    - If any guard fails, the download is rejected with a descriptive error.
-   - If all guards pass, all setpoints are written atomically to the PLC.
-5. The `$ACTIVE_JOB` system tag is updated with the job name.
-6. The action is recorded in the audit trail.
+   - If all guards pass, the setpoints are written to the PLC one at a time.
+5. A setting only counts as written once the PLC confirms it. If the data source is disconnected or the PLC refuses a value, the download reports **Job not fully downloaded** and lists each setting that didn't reach the machine and why. Settings written before the failure stay on the machine, so check them before running. The screen keeps showing the machine's real values.
+6. When every setting is written, the `$ACTIVE_JOB` system tag is updated with the job name. A partial download doesn't change it.
+7. The action is recorded in the audit trail, including partial downloads.
 
 ### Uploading Current Values as a New Job
 
