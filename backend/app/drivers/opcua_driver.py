@@ -31,8 +31,23 @@ _READ_BATCH_SIZE = 100
 # Seconds between repeated "falling back to one-tag-at-a-time reads" warnings
 _FALLBACK_WARNING_INTERVAL = 60.0
 
-# Timeout (s) for reading the server's MaxNodesPerRead on connect
+# Timeout (s) for reading the server's limits on connect
 _SERVER_LIMIT_READ_TIMEOUT = 5.0
+
+# Timeout (s) for closing an old client before a new one is made
+_CLOSE_TIMEOUT = 5.0
+
+# Server capability nodes read and logged on connect. Missing or 0 means the
+# server reports no limit (OPC UA Part 5, ServerCapabilities and OperationLimits).
+_SERVER_LIMIT_NODES = {
+    "MaxNodesPerRead": "Server_ServerCapabilities_OperationLimits_MaxNodesPerRead",
+    "MaxMonitoredItemsPerCall": "Server_ServerCapabilities_OperationLimits_MaxMonitoredItemsPerCall",
+    "MaxSubscriptions": "Server_ServerCapabilities_MaxSubscriptions",
+    "MaxSubscriptionsPerSession": "Server_ServerCapabilities_MaxSubscriptionsPerSession",
+    "MaxMonitoredItemsPerSubscription": "Server_ServerCapabilities_MaxMonitoredItemsPerSubscription",
+    "MaxMonitoredItems": "Server_ServerCapabilities_MaxMonitoredItems",
+    "MaxSessions": "Server_ServerCapabilities_MaxSessions",
+}
 
 
 def _is_batch_too_large(exc: Exception) -> bool:
@@ -81,6 +96,8 @@ class OpcuaDriver(ProtocolDriver):
         self._fallbacks_since_warning: int = 0
         # Reusable concurrency limiter for parallel OPC UA reads
         self._read_semaphore: asyncio.Semaphore = asyncio.Semaphore(_MAX_CONCURRENT_READS)
+        # Limits the server reported on the last connect (name -> value, None if not reported)
+        self.server_limits: dict[str, int | None] = {}
         # Consecutive read failure counter — used to detect dead sessions
         self._consecutive_failures: int = 0
         self._max_consecutive_failures: int = int(config.get("max_consecutive_failures", 3))
@@ -89,7 +106,22 @@ class OpcuaDriver(ProtocolDriver):
     def address_prefix(self) -> str | None:
         return self._address_prefix
 
+    async def _close_client(self) -> None:
+        """Close the current client, if any, so its session doesn't linger on the server.
+
+        Every connect() used to build a new Client without closing the old one, which
+        left the old session (and later its subscriptions) open on the PLC.
+        """
+        client, self._client = self._client, None
+        if client is None:
+            return
+        try:
+            await asyncio.wait_for(client.disconnect(), timeout=_CLOSE_TIMEOUT)
+        except Exception as e:
+            logger.debug(f"OPC UA driver {self.name}: closing old client failed ({e})")
+
     async def connect(self):
+        await self._close_client()
         try:
             from asyncua import Client
 
@@ -125,30 +157,52 @@ class OpcuaDriver(ProtocolDriver):
             self._variant_type_cache.clear()
             self._bad_addresses.clear()
             self._read_batch_size = self._configured_read_batch_size
-            await self._apply_server_read_limit()
+            await self._read_server_limits()
+            self._apply_server_read_limit()
         except Exception:
             self.connected = False
+            await self._close_client()
             raise
 
-    async def _apply_server_read_limit(self) -> None:
-        """Lower the read batch size to the server's MaxNodesPerRead, if it has one.
+    async def _read_server_limits(self) -> None:
+        """Read the server's subscription, monitored-item and read limits, and log them.
 
-        Servers that cap reads below our batch size refuse the whole batch, which
-        used to send every poll down the slow one-tag-at-a-time path (issue #208).
+        One Read request for all of them. A limit the server doesn't have (older
+        servers lack the subscription ones) is stored as None.
         """
         from asyncua import ua
 
+        self.server_limits = {name: None for name in _SERVER_LIMIT_NODES}
         try:
-            node = self._client.get_node(
-                ua.NodeId(ua.ObjectIds.Server_ServerCapabilities_OperationLimits_MaxNodesPerRead)
+            nodes = [
+                self._client.get_node(ua.NodeId(getattr(ua.ObjectIds, attr)))
+                for attr in _SERVER_LIMIT_NODES.values()
+            ]
+            values = await asyncio.wait_for(
+                self._client.read_values(nodes), timeout=_SERVER_LIMIT_READ_TIMEOUT
             )
-            limit = await asyncio.wait_for(node.read_value(), timeout=_SERVER_LIMIT_READ_TIMEOUT)
         except Exception as e:
-            logger.debug(f"OPC UA driver {self.name}: could not read MaxNodesPerRead ({e})")
+            logger.info(f"OPC UA driver {self.name}: could not read server limits ({e})")
             return
-        try:
-            limit = int(limit)
-        except (TypeError, ValueError):
+        for name, value in zip(_SERVER_LIMIT_NODES, values):
+            try:
+                self.server_limits[name] = int(value) if value is not None else None
+            except (TypeError, ValueError):
+                pass
+        shown = ", ".join(
+            f"{name}={'not reported' if v is None else ('no limit' if v == 0 else v)}"
+            for name, v in self.server_limits.items()
+        )
+        logger.info(f"OPC UA driver {self.name}: server limits: {shown}")
+
+    def _apply_server_read_limit(self) -> None:
+        """Lower the read batch size to the server's MaxNodesPerRead, if it has one.
+
+        Servers that cap reads below our batch size refuse the whole batch, which
+        used to send every read down the slow one-tag-at-a-time path (issue #208).
+        """
+        limit = self.server_limits.get("MaxNodesPerRead")
+        if limit is None:
             return
         # 0 means "no limit" in the OPC UA spec
         if 0 < limit < self._read_batch_size:
@@ -159,11 +213,7 @@ class OpcuaDriver(ProtocolDriver):
             self._read_batch_size = limit
 
     async def disconnect(self):
-        if self._client:
-            try:
-                await self._client.disconnect()
-            except Exception:
-                pass
+        await self._close_client()
         self.connected = False
         self._browse_cache.clear()
         self._variant_type_cache.clear()
