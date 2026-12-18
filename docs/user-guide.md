@@ -87,6 +87,10 @@ Screens are the main way to visualize and interact with your process — similar
 | **Input** | Dropdown Select | Select from predefined values to write to a tag |
 | **Layout** | Container | Groups child widgets for organization |
 
+**Writes to the machine.** Input widgets and command-button scripts write through the same checked path. A write to a tag read from a PLC only counts once the PLC confirms it. If the data source is disconnected or the PLC refuses the value, a red message at the bottom of the screen says which tag wasn't written and why, and the widget keeps showing the machine's real value.
+
+In a command-button script, `write_tag(name, value)` writes to the PLC for a PLC tag and returns `True` or `False`, so a script can check it: `if not write_tag('Oven.SP', 150): log('setpoint not written')`. Each write waits for the PLC's answer, within the script's time limit. Writing to a PLC tag needs a signed-in user (Operator or higher); internal tags can still be written by anyone, as before.
+
 ### Moving, Resizing, and Arranging Widgets
 
 - **Move**: Click and drag a widget to reposition it. Snap-to-grid keeps things aligned. Each drag is one undo step.
