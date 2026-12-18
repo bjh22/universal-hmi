@@ -5,6 +5,11 @@ Supports automatic address prefix detection for CODESYS-style servers where
 the node ID prefix (containing the runtime name) varies between machines but
 the variable path remains the same.
 
+Live values come from OPC UA subscriptions: the driver keeps one monitored item
+per tag address and pushes every change to the tag engine as the server reports
+it. Nothing is polled. read_tags_direct() reads the PLC once, for the few places
+that need the value at that moment (job download guards, upload from machine).
+
 Browsing supports both full-tree and lazy (one-level) modes with caching.
 """
 
@@ -45,6 +50,31 @@ _RECONNECT_REQUEST_TIMEOUT = 5.0
 # Longest wait (s) between asyncua's reconnect attempts
 _RECONNECT_MAX_DELAY = 30.0
 
+# Subscription defaults (per data source in its JSON config). The server sends
+# what changed every publishing interval and checks each value every sampling
+# interval; together with the tag engine's send window they set PLC-to-screen time.
+_PUBLISHING_INTERVAL_MS = 100
+_SAMPLING_INTERVAL_MS = 100
+# Latest value only for ordinary tags; alarm tags keep a short queue so a pulse
+# that comes and goes between two publishes still reaches the alarm service.
+_QUEUE_SIZE = 1
+_ALARM_QUEUE_SIZE = 10
+# The server sends a keep-alive after this many empty publishing intervals
+_KEEPALIVE_COUNT = 10
+_LIFETIME_COUNT = 10000
+_MAX_NOTIFICATIONS_PER_PUBLISH = 10000
+
+# A subscription that sends nothing, not even a keep-alive, for this many
+# keep-alive periods is treated as dead and its tags shown bad (never less than
+# _MIN_DEAD_AFTER_S). asyncua's own watchdog re-creates it after 1.5 periods.
+_DEAD_SUBSCRIPTION_MARGIN = 2.0
+_MIN_DEAD_AFTER_S = 2.0
+_HEALTH_CHECK_INTERVAL_S = 0.5
+
+# Wait this long after a tag-list change before updating the monitored items,
+# so a project load or bulk edit is one round of calls, not hundreds
+_SYNC_DEBOUNCE_S = 0.2
+
 # Server capability nodes read and logged on connect. Missing or 0 means the
 # server reports no limit (OPC UA Part 5, ServerCapabilities and OperationLimits).
 _SERVER_LIMIT_NODES = {
@@ -70,6 +100,60 @@ def _is_batch_too_large(exc: Exception) -> bool:
     )
 
 
+def _filter_refused(code: Any) -> bool:
+    """True when the server can't apply a deadband filter to this item."""
+    from asyncua import ua
+
+    value = getattr(code, "value", code)
+    return value in (
+        ua.StatusCodes.BadFilterNotAllowed,
+        ua.StatusCodes.BadMonitoredItemFilterUnsupported,
+        ua.StatusCodes.BadMonitoredItemFilterInvalid,
+        ua.StatusCodes.BadDeadbandFilterInvalid,
+    )
+
+
+def _quality(status: Any) -> str:
+    """Tag quality from an OPC UA status code: good, uncertain or bad."""
+    if status is None:
+        return "good"
+    if status.is_good():
+        return "good"
+    if status.is_uncertain():
+        return "uncertain"
+    return "bad"
+
+
+def _status_name(code: Any) -> str:
+    name = getattr(code, "name", None)
+    if isinstance(name, str):
+        return name
+    try:
+        from asyncua.ua.status_codes import get_name_and_doc
+
+        return get_name_and_doc(getattr(code, "value", code))[0]
+    except Exception:
+        return str(code)
+
+
+class _Item:
+    """One monitored item: the tag address it serves and the settings it has now."""
+
+    __slots__ = ("address", "client_handle", "server_handle", "deadband", "queue_size",
+                 "filtered", "sub")
+
+    def __init__(self, address: str, client_handle: int, deadband: float | None,
+                 queue_size: int, sub: Any):
+        self.address = address
+        self.client_handle = client_handle
+        self.server_handle: int | None = None
+        self.deadband = deadband
+        self.queue_size = queue_size
+        # False when the server refused the deadband filter and the item runs without
+        self.filtered = deadband is not None
+        self.sub = sub
+
+
 def _variant_type_name(variant_type: Any) -> str:
     """Name of an OPC UA VariantType, e.g. "Double" or "Boolean".
 
@@ -91,7 +175,7 @@ class OpcuaDriver(ProtocolDriver):
         # Cache for variant types keyed by resolved address, avoids a round-trip on every write
         self._variant_type_cache: dict[str, Any] = {}
         # Max nodes per ReadRequest. The configured value is a ceiling: connect() lowers
-        # it to the server's MaxNodesPerRead and read_tags() halves it if the server
+        # it to the server's MaxNodesPerRead and read_tags_direct() halves it if the server
         # still refuses a batch (issue #208).
         self._configured_read_batch_size: int = max(
             1, int(config.get("read_batch_size", _READ_BATCH_SIZE))
@@ -108,13 +192,41 @@ class OpcuaDriver(ProtocolDriver):
         self._state_task: asyncio.Task | None = None
         # Limits the server reported on the last connect (name -> value, None if not reported)
         self.server_limits: dict[str, int | None] = {}
-        # Consecutive read failure counter — used to detect dead sessions
-        self._consecutive_failures: int = 0
-        self._max_consecutive_failures: int = int(config.get("max_consecutive_failures", 3))
+        # ── Subscriptions ──
+        self.publishing_interval_ms = float(
+            config.get("publishing_interval_ms", _PUBLISHING_INTERVAL_MS))
+        self.sampling_interval_ms = float(config.get("sampling_interval_ms", _SAMPLING_INTERVAL_MS))
+        self._queue_size = max(1, int(config.get("queue_size", _QUEUE_SIZE)))
+        self._alarm_queue_size = max(1, int(config.get("alarm_queue_size", _ALARM_QUEUE_SIZE)))
+        # What the server granted (None until the first subscription is made)
+        self.revised_publishing_interval_ms: float | None = None
+        self.revised_keepalive_count: int | None = None
+        self._sub: Any = None
+        self._sub_dead = False
+        self._last_publish: float = 0.0
+        self._items: dict[str, _Item] = {}  # address -> monitored item
+        self._by_handle: dict[int, _Item] = {}  # client handle -> monitored item
+        self._next_handle = 1
+        # Latest (value, quality) per address, from notifications
+        self._latest: dict[str, tuple[Any, str]] = {}
+        # Addresses the server would not monitor -> reason
+        self.refused: dict[str, str] = {}
+        self._warned_refused: set[str] = set()
+        # Why the subscription itself could not be made, if it couldn't
+        self.subscription_error: str | None = None
+        self._sync_lock = asyncio.Lock()
+        self._sync_event = asyncio.Event()
+        self._sync_task: asyncio.Task | None = None
+        self._health_task: asyncio.Task | None = None
 
     @property
     def address_prefix(self) -> str | None:
         return self._address_prefix
+
+    @property
+    def pushes_values(self) -> bool:
+        # Every value comes from a subscription; the tag engine never polls OPC UA
+        return True
 
     @property
     def recovers_itself(self) -> bool:
@@ -129,9 +241,12 @@ class OpcuaDriver(ProtocolDriver):
         Every connect() used to build a new Client without closing the old one, which
         left the old session (and later its subscriptions) open on the PLC.
         """
-        task, self._state_task = self._state_task, None
-        if task is not None:
-            task.cancel()
+        for name in ("_state_task", "_sync_task", "_health_task"):
+            task = getattr(self, name)
+            setattr(self, name, None)
+            if task is not None:
+                task.cancel()
+        self._forget_subscription()
         client, self._client = self._client, None
         if client is None:
             return
@@ -182,13 +297,16 @@ class OpcuaDriver(ProtocolDriver):
             )
             self.connected = True
             self._state_task = asyncio.create_task(self._watch_client_state(self._client))
-            self._consecutive_failures = 0
             self._browse_cache.clear()
             self._variant_type_cache.clear()
             self._bad_addresses.clear()
             self._read_batch_size = self._configured_read_batch_size
             await self._read_server_limits()
             self._apply_server_read_limit()
+            # Subscribe to every address now, so values flow before connect returns
+            await self._sync()
+            self._sync_task = asyncio.create_task(self._sync_loop())
+            self._health_task = asyncio.create_task(self._health_loop())
         except Exception:
             self.connected = False
             await self._close_client()
@@ -219,7 +337,6 @@ class OpcuaDriver(ProtocolDriver):
             return
         self.connected = connected
         if connected:
-            self._consecutive_failures = 0
             logger.info(f"OPC UA driver {self.name}: reconnected")
             self._on_reconnected()
         else:
@@ -227,9 +344,17 @@ class OpcuaDriver(ProtocolDriver):
                 f"OPC UA driver {self.name}: connection lost ({state.name}), "
                 f"reconnecting automatically; its tags show bad until it is back"
             )
+        self._emit_status()
 
     def _on_reconnected(self) -> None:
-        """Hook run each time asyncua restores the connection."""
+        """asyncua has the connection back and has restored or re-created the
+        subscription (re-sending missed or initial values). Show the latest values
+        as good again and check the monitored items against the tag list: asyncua
+        drops any item it could not re-create, and refused tags get another try."""
+        self._sub_dead = False
+        self._last_publish = time.monotonic()
+        self._emit_latest()
+        self._sync_event.set()
 
     async def _read_server_limits(self) -> None:
         """Read the server's subscription, monitored-item and read limits, and log them.
@@ -292,6 +417,7 @@ class OpcuaDriver(ProtocolDriver):
         return f"{self._address_prefix}{address}"
 
     async def read_tag(self, address: str) -> Any:
+        """Read one tag from the PLC now."""
         if not self._client:
             return None
         node = self._client.get_node(self._resolve_address(address))
@@ -340,12 +466,27 @@ class OpcuaDriver(ProtocolDriver):
         return list(await asyncio.gather(*(read_one(node) for node in nodes)))
 
     async def read_tags(self, addresses: list[str]) -> dict[str, Any]:
+        """Latest values from the subscription (no request to the PLC); None for
+        addresses that are not monitored or whose last status was bad."""
+        result: dict[str, Any] = {}
+        for addr in addresses:
+            latest = self._latest.get(addr)
+            result[addr] = latest[0] if latest and latest[1] != "bad" else None
+        return result
+
+    async def read_tags_direct(self, addresses: list[str]) -> dict[str, Any]:
+        """Read tags from the PLC now, in as few Read requests as the server allows.
+
+        For the places that need the PLC's value at that moment, once per button
+        press: job download guards and upload from machine. None for any tag that
+        can't be read.
+        """
         result: dict[str, Any] = {}
         if not self._client or not addresses:
             return result
 
         # Resolve each address on its own, so one badly formed address only blanks
-        # that tag instead of failing the whole poll and dropping the data source.
+        # that tag instead of failing the whole read.
         nodes: list[tuple[str, Any]] = []
         for addr in addresses:
             try:
@@ -359,7 +500,6 @@ class OpcuaDriver(ProtocolDriver):
                         f"it is not a valid OPC UA node id ({e})"
                     )
 
-        batch_failed = False
         i = 0
         while i < len(nodes):
             batch = nodes[i : i + self._read_batch_size]
@@ -376,31 +516,422 @@ class OpcuaDriver(ProtocolDriver):
                     )
                     self._read_batch_size = smaller
                     continue  # retry the same tags with the smaller batch
-                batch_failed = True
                 self._warn_fallback(len(batch), e)
                 values = await self._read_individually([node for _, node in batch])
             for (addr, _), val in zip(batch, values):
                 result[addr] = val
             i += len(batch)
-
-        # Track consecutive total failures to detect dead sessions
-        if batch_failed and not any(v is not None for v in result.values()):
-            self._consecutive_failures += 1
-            if self._consecutive_failures >= self._max_consecutive_failures:
-                logger.warning(
-                    f"OPC UA driver {self.name}: {self._consecutive_failures} consecutive "
-                    f"poll failures — marking connection as lost"
-                )
-                self.connected = False
-                # Have asyncua's supervisor treat it as a lost connection and reconnect
-                try:
-                    self._client.uaclient.notify_transport_lost()
-                except Exception:
-                    pass
-        else:
-            self._consecutive_failures = 0
-
         return result
+
+    # ── Subscriptions ──
+
+    def set_addresses(self, addresses: dict[str, dict]) -> None:
+        super().set_addresses(addresses)
+        self._sync_event.set()
+
+    def _forget_subscription(self) -> None:
+        self._sub = None
+        self._sub_dead = False
+        self._items.clear()
+        self._by_handle.clear()
+        self._latest.clear()
+        self.refused.clear()
+        self.subscription_error = None
+        self.revised_publishing_interval_ms = None
+        self.revised_keepalive_count = None
+
+    def _wanted(self, options: dict) -> tuple[float | None, int]:
+        """Deadband and queue size an address should have."""
+        deadband = options.get("deadband")
+        deadband = float(deadband) if deadband else None
+        queue = self._alarm_queue_size if options.get("alarm") else self._queue_size
+        return deadband, queue
+
+    async def _sync_loop(self) -> None:
+        """Bring the monitored items in line with the tag list whenever it changes,
+        after a reconnect, and when refused tags should be tried again."""
+        try:
+            while True:
+                await self._sync_event.wait()
+                await asyncio.sleep(_SYNC_DEBOUNCE_S)
+                self._sync_event.clear()
+                try:
+                    await self._sync()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception(f"OPC UA driver {self.name}: updating subscriptions failed")
+        except asyncio.CancelledError:
+            pass
+
+    async def _sync(self) -> None:
+        async with self._sync_lock:
+            if not self._client or not self.connected:
+                return  # runs again on reconnect
+            self._sync_event.clear()
+            if self._sub is None and not await self._create_subscription():
+                return
+            await self._sync_items()
+
+    async def _create_subscription(self) -> bool:
+        """Make the subscription. Built here rather than with Client.create_subscription,
+        which would replace our 10-interval keep-alive with one based on the 30-minute
+        session timeout whenever the server revises the publishing interval, and then
+        a dead subscription would go unnoticed for many minutes."""
+        from asyncua import ua
+        from asyncua.common.subscription import Subscription
+
+        params = ua.CreateSubscriptionParameters()
+        params.RequestedPublishingInterval = self.publishing_interval_ms
+        params.RequestedLifetimeCount = _LIFETIME_COUNT
+        params.RequestedMaxKeepAliveCount = _KEEPALIVE_COUNT
+        params.MaxNotificationsPerPublish = _MAX_NOTIFICATIONS_PER_PUBLISH
+        params.PublishingEnabled = True
+        params.Priority = 0
+        sub = Subscription(self._client.uaclient.session, params, self)
+        # Note every publish, keep-alives included, for the dead-subscription check.
+        # asyncua looks the callback up on the instance, also when it restores or
+        # re-creates the subscription after a reconnect.
+        original = sub.publish_callback
+
+        async def publish_callback(result: Any) -> None:
+            self._note_publish()
+            await original(result)
+
+        sub.publish_callback = publish_callback
+        try:
+            result = await sub.init()
+        except Exception as e:
+            self.subscription_error = f"Server refused subscriptions: {e}"
+            logger.error(f"OPC UA driver {self.name}: {self.subscription_error}; "
+                         f"its tags show bad until it accepts them")
+            self._emit_values([(a, None, "bad") for a in self._addresses])
+            return False
+        # Have asyncua restore it after a reconnect and watch it for going stale
+        self._client._subscriptions.append(sub)
+        self.subscription_error = None
+        self.revised_publishing_interval_ms = float(result.RevisedPublishingInterval)
+        self.revised_keepalive_count = int(result.RevisedMaxKeepAliveCount)
+        # Keep what the server granted, so asyncua's stale check and any re-create use it
+        params.RequestedPublishingInterval = result.RevisedPublishingInterval
+        params.RequestedMaxKeepAliveCount = result.RevisedMaxKeepAliveCount
+        params.RequestedLifetimeCount = result.RevisedLifetimeCount
+        self._sub = sub
+        self._last_publish = time.monotonic()
+        revised = ""
+        if self.revised_publishing_interval_ms != self.publishing_interval_ms:
+            revised = f" (asked for {self.publishing_interval_ms:g} ms)"
+        logger.info(
+            f"OPC UA driver {self.name}: subscription made, publishing every "
+            f"{self.revised_publishing_interval_ms:g} ms{revised}, "
+            f"keep-alive every {self.revised_keepalive_count} intervals"
+        )
+        return True
+
+    async def _sync_items(self) -> None:
+        sub = self._sub
+        # asyncua drops items it could not re-create after a reconnect: add them again
+        for addr, item in list(self._items.items()):
+            if item.client_handle not in sub._monitored_items:
+                self._drop_item(item)
+        wanted = self._addresses
+        remove = [item for addr, item in self._items.items() if addr not in wanted]
+        if remove:
+            await self._delete_items(remove)
+        for addr in list(self.refused):
+            if addr not in wanted:
+                self.refused.pop(addr, None)
+                self._warned_refused.discard(addr)
+        modify = []
+        add = []
+        for addr, options in wanted.items():
+            deadband, queue = self._wanted(options)
+            item = self._items.get(addr)
+            if item is None:
+                add.append((addr, deadband, queue))
+            elif item.deadband != deadband or item.queue_size != queue:
+                modify.append((item, deadband, queue))
+        if modify:
+            await self._modify_items(modify)
+        if add:
+            await self._create_items(add)
+
+    def _request(self, node_id: Any, client_handle: int, deadband: float | None,
+                 queue: int) -> Any:
+        from asyncua import ua
+
+        rv = ua.ReadValueId()
+        rv.NodeId = node_id
+        rv.AttributeId = ua.AttributeIds.Value
+        mp = ua.MonitoringParameters()
+        mp.ClientHandle = client_handle
+        mp.SamplingInterval = self.sampling_interval_ms
+        mp.QueueSize = queue
+        mp.DiscardOldest = True
+        mp.Filter = self._deadband_filter(deadband)
+        req = ua.MonitoredItemCreateRequest()
+        req.ItemToMonitor = rv
+        req.MonitoringMode = ua.MonitoringMode.Reporting
+        req.RequestedParameters = mp
+        return req
+
+    @staticmethod
+    def _deadband_filter(deadband: float | None) -> Any:
+        """An absolute deadband on "status or value" changes, so a quality change is
+        reported even when the value stays inside the band."""
+        if deadband is None:
+            return None
+        from asyncua import ua
+
+        f = ua.DataChangeFilter()
+        f.Trigger = ua.DataChangeTrigger.StatusValue
+        f.DeadbandType = ua.DeadbandType.Absolute
+        f.DeadbandValue = float(deadband)
+        return f
+
+    async def _create_items(self, wanted: list[tuple[str, float | None, int]]) -> None:
+        """Add monitored items. An item whose deadband filter the server refuses is
+        added again without one; any other refusal shows that tag bad."""
+        from asyncua import ua
+
+        sub = self._sub
+        pending: list[_Item] = []
+        requests = []
+        for addr, deadband, queue in wanted:
+            try:
+                node_id = ua.NodeId.from_string(self._resolve_address(addr))
+            except Exception as e:
+                self._refuse(addr, f"not a valid OPC UA node id ({e})")
+                continue
+            item = _Item(addr, self._next_handle, deadband, queue, sub)
+            self._next_handle += 1
+            pending.append(item)
+            requests.append(self._request(node_id, item.client_handle, deadband, queue))
+        if not requests:
+            return
+        try:
+            results = await sub.create_monitored_items(requests)
+        except Exception as e:
+            reason = _status_name(getattr(e, "code", None)) if getattr(e, "code", None) else str(e)
+            for item in pending:
+                self._refuse(item.address, reason)
+            return
+        retry = []
+        for item, req, result in zip(pending, requests, results):
+            if isinstance(result, int):
+                item.server_handle = result
+                self._items[item.address] = item
+                self._by_handle[item.client_handle] = item
+                if self.refused.pop(item.address, None) is not None:
+                    self._warned_refused.discard(item.address)
+                continue
+            if req.RequestedParameters.Filter is not None and _filter_refused(result):
+                retry.append(item)
+                continue
+            self._refuse(item.address, _status_name(result))
+        if retry:
+            logger.info(
+                f"OPC UA driver {self.name}: server refused a deadband filter on "
+                f"{len(retry)} tag(s); monitoring them without one (the HMI still "
+                f"applies the deadband)"
+            )
+            await self._create_unfiltered(retry)
+
+    async def _create_unfiltered(self, items: list[_Item]) -> None:
+        from asyncua import ua
+
+        requests = []
+        for item in items:
+            item.filtered = False
+            requests.append(self._request(
+                ua.NodeId.from_string(self._resolve_address(item.address)),
+                item.client_handle, None, item.queue_size))
+        try:
+            results = await self._sub.create_monitored_items(requests)
+        except Exception as e:
+            for item in items:
+                self._refuse(item.address, str(e))
+            return
+        for item, result in zip(items, results):
+            if isinstance(result, int):
+                item.server_handle = result
+                self._items[item.address] = item
+                self._by_handle[item.client_handle] = item
+                self.refused.pop(item.address, None)
+            else:
+                self._refuse(item.address, _status_name(result))
+
+    def _refuse(self, address: str, reason: str) -> None:
+        """The server won't monitor this address: show the tag bad, warn once."""
+        self.refused[address] = reason
+        self._latest.pop(address, None)
+        self._emit_values([(address, None, "bad")])
+        if address not in self._warned_refused:
+            self._warned_refused.add(address)
+            logger.warning(
+                f"OPC UA driver {self.name}: server will not monitor {address!r} "
+                f"({reason}); that tag shows bad"
+            )
+
+    def _drop_item(self, item: _Item) -> None:
+        self._items.pop(item.address, None)
+        self._by_handle.pop(item.client_handle, None)
+        self._latest.pop(item.address, None)
+
+    async def _delete_items(self, items: list[_Item]) -> None:
+        handles = [item.server_handle for item in items if item.server_handle is not None]
+        for item in items:
+            self._drop_item(item)
+        if not handles:
+            return
+        try:
+            await self._sub.unsubscribe(handles)
+        except Exception as e:
+            logger.debug(f"OPC UA driver {self.name}: deleting monitored items failed ({e})")
+        # Forget them locally even if the server call failed, so a re-create
+        # after a reconnect doesn't bring them back
+        for item in items:
+            self._sub._monitored_items.pop(item.client_handle, None)
+
+    async def _modify_items(self, changes: list[tuple[_Item, float | None, int]]) -> None:
+        """Change deadband and queue size in place (ModifyMonitoredItems), keeping the
+        item and its latest value."""
+        from asyncua import ua
+
+        sub = self._sub
+        params = ua.ModifyMonitoredItemsParameters()
+        params.SubscriptionId = sub.subscription_id
+        params.TimestampsToReturn = ua.TimestampsToReturn.Neither
+        for item, deadband, queue in changes:
+            mp = ua.MonitoringParameters()
+            mp.ClientHandle = item.client_handle
+            mp.SamplingInterval = self.sampling_interval_ms
+            mp.QueueSize = queue
+            mp.DiscardOldest = True
+            mp.Filter = self._deadband_filter(deadband)
+            req = ua.MonitoredItemModifyRequest()
+            req.MonitoredItemId = item.server_handle
+            req.RequestedParameters = mp
+            params.ItemsToModify.append(req)
+        try:
+            results = await sub.server.modify_monitored_items(params)
+        except Exception as e:
+            logger.warning(f"OPC UA driver {self.name}: changing monitored items failed ({e})")
+            return
+        unfiltered = []
+        for (item, deadband, queue), req, result in zip(changes, params.ItemsToModify, results):
+            status = result.StatusCode
+            if not status.is_good() and deadband is not None and _filter_refused(status.value):
+                unfiltered.append((item, None, queue, deadband))
+                continue
+            if not status.is_good():
+                logger.warning(f"OPC UA driver {self.name}: could not change "
+                               f"{item.address!r} ({_status_name(status.value)})")
+                continue
+            self._record_settings(item, deadband, queue, req.RequestedParameters.Filter)
+        if unfiltered:
+            # Server won't take a filter on these: same change without one
+            await self._modify_items([(item, None, queue) for item, _, queue, _ in unfiltered])
+            for item, _, _, deadband in unfiltered:
+                item.deadband = deadband
+                item.filtered = False
+
+    def _record_settings(self, item: _Item, deadband: float | None, queue: int,
+                         mfilter: Any) -> None:
+        item.deadband = deadband
+        item.queue_size = queue
+        item.filtered = mfilter is not None
+        data = self._sub._monitored_items.get(item.client_handle)
+        if data is not None:  # what asyncua uses if it re-creates the item
+            data.mfilter = mfilter
+            data.queuesize = queue
+            data.sampling_interval = self.sampling_interval_ms
+
+    # Subscription handler, called by asyncua for each notification
+
+    def datachange_notification(self, node: Any, val: Any, data: Any) -> None:
+        item = self._by_handle.get(data.subscription_data.client_handle)
+        if item is None:
+            return
+        quality = _quality(data.monitored_item.Value.StatusCode)
+        if quality == "bad":
+            previous = self._latest.get(item.address)
+            self._latest[item.address] = (previous[0] if previous else None, "bad")
+            val = None
+        else:
+            self._latest[item.address] = (val, quality)
+        self._emit_values([(item.address, val, quality)])
+
+    def status_change_notification(self, status: Any) -> None:
+        """The server (or asyncua, when the connection is lost) says the subscription
+        has a problem: show its tags bad until values arrive again."""
+        code = getattr(status, "Status", None)
+        if code is not None and code.is_good():
+            return
+        logger.warning(f"OPC UA driver {self.name}: subscription status "
+                       f"{_status_name(getattr(code, 'value', code))}; its tags show bad")
+        self._mark_dead()
+
+    def event_notification(self, event: Any) -> None:
+        pass
+
+    # Dead-subscription check
+
+    def _note_publish(self) -> None:
+        self._last_publish = time.monotonic()
+        if self._sub_dead and self.connected:
+            self._sub_dead = False
+            logger.info(f"OPC UA driver {self.name}: subscription is sending again")
+            self._emit_latest()
+
+    def _dead_after(self) -> float:
+        interval = (self.revised_publishing_interval_ms or self.publishing_interval_ms) / 1000.0
+        keepalive = self.revised_keepalive_count or _KEEPALIVE_COUNT
+        return max(interval * keepalive * _DEAD_SUBSCRIPTION_MARGIN, _MIN_DEAD_AFTER_S)
+
+    async def _health_loop(self) -> None:
+        """Show the tags bad when the subscription goes quiet while the connection
+        still looks up, so a value is never shown good after it stopped updating."""
+        try:
+            while True:
+                await asyncio.sleep(_HEALTH_CHECK_INTERVAL_S)
+                if self._sub is None or not self.connected or self._sub_dead:
+                    continue
+                silent = time.monotonic() - self._last_publish
+                if silent >= self._dead_after():
+                    logger.warning(
+                        f"OPC UA driver {self.name}: nothing from the subscription for "
+                        f"{silent:.1f} s; its tags show bad until it sends again"
+                    )
+                    self._mark_dead()
+        except asyncio.CancelledError:
+            pass
+
+    def _mark_dead(self) -> None:
+        self._sub_dead = True
+        self._emit_values([(addr, None, "bad") for addr in self._items])
+
+    def _emit_latest(self) -> None:
+        """Send the latest value of every monitored tag again (after the connection or
+        subscription came back, so tags that didn't change go good again)."""
+        self._emit_values([
+            (addr, value, quality)
+            for addr, (value, quality) in self._latest.items()
+            if addr in self._items
+        ])
+
+    @property
+    def subscription_status(self) -> dict:
+        """Counts and settings for the data source status line."""
+        return {
+            "subscribed": len(self._items),
+            "refused": len(self.refused),
+            "error": self.subscription_error,
+            "publishing_interval_ms": self.publishing_interval_ms,
+            "sampling_interval_ms": self.sampling_interval_ms,
+            "revised_publishing_interval_ms": self.revised_publishing_interval_ms,
+            "server_limits": dict(self.server_limits),
+        }
 
     async def detect_address_prefix(self) -> str | None:
         """Detect CODESYS-style address prefix by browsing for variable nodes.
