@@ -88,3 +88,19 @@ class TestTagWrite:
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert resp.status_code in (404, 400)
+
+    async def test_write_that_never_reaches_device_fails(self, test_client, seeded_db, admin_token):
+        """A write the device didn't take answers 502 with the reason, not success."""
+        from unittest.mock import AsyncMock, patch
+
+        from app.services.tag_engine import WriteResult
+
+        with patch("app.api.tags.tag_engine.write_value",
+                   new=AsyncMock(return_value=WriteResult(False, "data source is disconnected"))):
+            resp = await test_client.post(
+                "/api/tags/values/Tank.Level/write",
+                json={"value": 42.5},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 502
+        assert "data source is disconnected" in resp.json()["detail"]

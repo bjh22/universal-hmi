@@ -121,3 +121,52 @@ class TestDownloadLimits:
             resp = await test_client.post(f"/api/jobs/{job_id}/download", headers=_auth(admin_token))
         assert resp.status_code == 200
         assert write.await_count == 2
+
+
+class TestDownloadWriteFailures:
+    """A download only reports success once every value reached the machine."""
+
+    async def _add_job(self, db, setpoints):
+        job = Job(name="Stored", setpoints=json.dumps(setpoints))
+        db.add(job)
+        await db.commit()
+        return job.id
+
+    async def test_failed_write_reports_which_settings(self, test_client, ranged_tags, admin_token):
+        from app.services.tag_engine import WriteResult
+
+        async def fake_write(tag_name, value):
+            if tag_name == "Batch.Count":
+                return WriteResult(False, "data source is disconnected")
+            return WriteResult(True)
+
+        job_id = await self._add_job(ranged_tags, {"Oven.Temp": 120, "Batch.Count": 3})
+        with patch("app.api.jobs.tag_engine.write_value", new=AsyncMock(side_effect=fake_write)), \
+                patch("app.api.jobs.tag_engine.set_value") as set_value:
+            resp = await test_client.post(f"/api/jobs/{job_id}/download", headers=_auth(admin_token))
+        assert resp.status_code == 400
+        body = resp.json()
+        assert "Job not fully downloaded" in body["detail"]
+        assert "1 of 2 settings were written" in body["detail"]
+        assert "Batch.Count (data source is disconnected)" in body["detail"]
+        assert body["results"] == {"Oven.Temp": True, "Batch.Count": False}
+        assert body["errors"] == {"Batch.Count": "data source is disconnected"}
+        # The job isn't marked active when it didn't fully reach the machine.
+        set_value.assert_not_called()
+
+        # The partial download is still recorded in the audit log.
+        audit = await test_client.get("/api/audit/", headers=_auth(admin_token))
+        assert audit.status_code == 200
+        entries = audit.json()
+        entries = entries.get("items", entries) if isinstance(entries, dict) else entries
+        assert any("incomplete" in (e.get("details") or "") for e in entries)
+
+    async def test_nothing_written(self, test_client, ranged_tags, admin_token):
+        from app.services.tag_engine import WriteResult
+
+        job_id = await self._add_job(ranged_tags, {"Oven.Temp": 120})
+        with patch("app.api.jobs.tag_engine.write_value",
+                   new=AsyncMock(return_value=WriteResult(False, "data source is not running"))):
+            resp = await test_client.post(f"/api/jobs/{job_id}/download", headers=_auth(admin_token))
+        assert resp.status_code == 400
+        assert "No settings were written: Oven.Temp (data source is not running)" in resp.json()["detail"]

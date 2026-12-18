@@ -42,11 +42,16 @@ class ModbusDriver(ProtocolDriver):
         if not self._client:
             return False
         reg_type, reg_addr, _ = self._parse_address(address)
+        if reg_type in ("discrete", "input"):
+            # Discrete inputs and input registers are read-only in Modbus.
+            return False
         if reg_type == "coil":
-            await self._client.write_coil(reg_addr, bool(value))
-        elif reg_type == "holding":
-            await self._client.write_register(reg_addr, int(value))
-        return True
+            response = await self._client.write_coil(reg_addr, bool(value))
+        else:  # holding, matching how reads treat the address
+            response = await self._client.write_register(reg_addr, int(value))
+        # pymodbus hands back an exception response (rather than raising) when
+        # the device refuses a write, e.g. an illegal address.
+        return not (response is None or response.isError())
 
     async def read_tags(self, addresses: list[str]) -> dict[str, Any]:
         """Read multiple tags, batching contiguous registers of the same type.

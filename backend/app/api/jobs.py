@@ -1,6 +1,7 @@
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -223,17 +224,42 @@ async def download_job(
                     detail=f"Download condition not met: {tag_name} must be {expected} (current: {tv.value})",
                 )
 
-    # Write all setpoints
+    # Write all setpoints. A write only counts once the device confirms it, so
+    # a disconnected data source or a refused write shows up here as a failure.
     results = {}
+    errors = {}
     for tag_name, value in setpoints.items():
-        success = await tag_engine.write_value(tag_name, value)
-        results[tag_name] = success
+        outcome = await tag_engine.write_value(tag_name, value)
+        results[tag_name] = bool(outcome)
+        if not outcome:
+            errors[tag_name] = outcome.error or "write failed"
 
-    failed = [k for k, v in results.items() if not v]
-    if failed:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Failed to write tags: {', '.join(failed)}",
+    if errors:
+        written = [k for k, ok in results.items() if ok]
+        failed_text = "; ".join(f"{k} ({why})" for k, why in errors.items())
+        if written:
+            outcome_text = (
+                f"{len(written)} of {len(results)} settings were written; "
+                f"these did not reach the machine: {failed_text}"
+            )
+        else:
+            outcome_text = f"No settings were written: {failed_text}"
+        # Some values may already be on the machine, so record what happened.
+        # Returning (not raising) keeps this audit entry: a raised error rolls
+        # back the request's database session.
+        await log_audit(
+            session, AuditAction.JOB_DOWNLOAD,
+            user=current_user.username if current_user else "anonymous",
+            details=f"Download of job '{job.name}' v{job.version} incomplete. {outcome_text}",
+            source_ip=request.client.host if request.client else None,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "detail": f"Job not fully downloaded. {outcome_text}",
+                "results": results,
+                "errors": errors,
+            },
         )
 
     # Set active job system tag

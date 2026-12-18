@@ -254,9 +254,15 @@ async def write_tag_value(
         if tag is None:
             raise HTTPException(status_code=404, detail="Tag not found")
         tag_engine.register_tag(tag)
-    success = await tag_engine.write_value(tag_name, value)
-    if not success:
-        raise HTTPException(status_code=404, detail="Tag not found")
+    outcome = await tag_engine.write_value(tag_name, value)
+    if not outcome:
+        if outcome.not_found:
+            raise HTTPException(status_code=404, detail="Tag not found")
+        # The value never reached the device (disconnected, refused, ...).
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Write to '{tag_name}' failed: {outcome.error}",
+        )
     await log_audit(
         session, AuditAction.CONTROL_WRITE,
         user=_user.username,
