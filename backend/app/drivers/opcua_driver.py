@@ -80,6 +80,9 @@ _ITEMS_PER_CALL = 1000
 
 # Server capability nodes read and logged on connect. Missing or 0 means the
 # server reports no limit (OPC UA Part 5, ServerCapabilities and OperationLimits).
+# How many refused addresses the data source status lists.
+_REFUSED_SHOWN = 20
+
 _SERVER_LIMIT_NODES = {
     "MaxNodesPerRead": "Server_ServerCapabilities_OperationLimits_MaxNodesPerRead",
     "MaxMonitoredItemsPerCall": "Server_ServerCapabilities_OperationLimits_MaxMonitoredItemsPerCall",
@@ -89,6 +92,16 @@ _SERVER_LIMIT_NODES = {
     "MaxMonitoredItems": "Server_ServerCapabilities_MaxMonitoredItems",
     "MaxSessions": "Server_ServerCapabilities_MaxSessions",
 }
+
+
+def _interval_setting(config: dict, key: str, default: float) -> float:
+    """An interval from the data source settings, or the default when blank or not a positive number."""
+    try:
+        value = float(config.get(key) or default)
+    except (TypeError, ValueError):
+        logger.warning(f"OPC UA setting {key}={config.get(key)!r} is not a number; using {default} ms")
+        return float(default)
+    return value if value > 0 else float(default)
 
 
 def _is_batch_too_large(exc: Exception) -> bool:
@@ -246,9 +259,10 @@ class OpcuaDriver(ProtocolDriver):
         # Limits the server reported on the last connect (name -> value, None if not reported)
         self.server_limits: dict[str, int | None] = {}
         # ── Subscriptions ──
-        self.publishing_interval_ms = float(
-            config.get("publishing_interval_ms", _PUBLISHING_INTERVAL_MS))
-        self.sampling_interval_ms = float(config.get("sampling_interval_ms", _SAMPLING_INTERVAL_MS))
+        self.publishing_interval_ms = _interval_setting(
+            config, "publishing_interval_ms", _PUBLISHING_INTERVAL_MS)
+        self.sampling_interval_ms = _interval_setting(
+            config, "sampling_interval_ms", _SAMPLING_INTERVAL_MS)
         self._queue_size = max(1, int(config.get("queue_size", _QUEUE_SIZE)))
         self._alarm_queue_size = max(1, int(config.get("alarm_queue_size", _ALARM_QUEUE_SIZE)))
         # What the server granted (None until the first subscription is made)
@@ -1157,6 +1171,8 @@ class OpcuaDriver(ProtocolDriver):
             "subscribed": len(self._items),
             "refused": len(self.refused),
             "refused_reasons": reasons,
+            # A few refused addresses, so the settings page can say which tags to fix.
+            "refused_addresses": sorted(self.refused)[:_REFUSED_SHOWN],
             "subscriptions": len(self._subs),
             "error": self.subscription_error,
             "publishing_interval_ms": self.publishing_interval_ms,

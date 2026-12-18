@@ -182,6 +182,57 @@ Imported tags are automatically configured with:
 
 > **Tip:** After importing, go to **Settings > Tags** to enable trending, configure alarms, assign labels, or adjust access modes on the imported tags.
 
+### How OPC-UA Values Reach the Screen (Subscriptions)
+
+The HMI does not poll an OPC-UA PLC. When an OPC-UA data source connects, the HMI subscribes to every tag on it that has an address. The PLC then checks each value and sends only the values that changed. This keeps the load on the PLC and on the HMI host (a Raspberry Pi, for example) low, and it brings changes to the screen faster than polling did.
+
+- **How fast:** at the default settings, a change in the PLC reaches the screen in about 150 ms, and at most about 300 ms.
+- **Alarms** are checked as each change arrives, so a short alarm pulse is still caught.
+- **Deadband:** a tag's deadband is sent to the PLC, so the PLC stops sending small changes below it. This matters most for noisy analog values.
+- **Timestamps** come from the HMI's own clock, not the PLC's, because some PLCs have no real-time clock.
+- **Job downloads and Upload from Machine** read their values from the PLC once, at the moment you press the button. If a download condition or a value can't be read, the HMI stops and tells you which tag, rather than guessing.
+- **Reconnects:** if the connection drops, the HMI reconnects by itself and subscribes again. Tags show `bad` quality while the PLC is unreachable.
+
+#### Advanced settings
+
+Open a data source's editor and expand **Advanced** to change two intervals. Leave them blank to use the defaults.
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Publishing interval (ms)** | 100 | How often the PLC sends the changes it has collected. |
+| **Sampling interval (ms)** | 100 | How often the PLC checks each value. |
+
+The editor shows the screen time the two intervals give. Raise the publishing interval to 200 if a Raspberry Pi host or a slow touch panel can't keep up with a busy machine. After saving, press **Reconnect** on the data source for new values to take effect.
+
+The PLC may raise either interval to its own minimum. CODESYS, for example, samples no faster than 100 ms by default. The PLC task that updates the OPC-UA variables also needs to run faster than the publishing interval, or values arrive only as fast as that task.
+
+#### The status line
+
+Under a connected OPC-UA data source, the list shows:
+
+- **Subscribed to N tags**, and how many were refused.
+- **Why tags were refused**, with the first few refused addresses.
+- **Updates every … ms**, and whether the PLC changed the interval you asked for.
+- **PLC limits** the PLC reported when the HMI connected, such as the number of items per call.
+
+The status refreshes every few seconds while the page is open.
+
+#### When a tag is refused
+
+A refused tag shows `bad` quality on every screen, and the HMI does not poll it as a fallback. The status line and the application log say how many were refused and why. Common reasons and fixes:
+
+| Reason shown | What it means | How to fix it |
+|---|---|---|
+| **no such node on the server (BadNodeIdUnknown)** | The address doesn't exist in the PLC. Often a typo, a renamed variable, or a variable not added to the PLC's symbol configuration. | Correct the tag's address in **Settings > Tags**, or add the variable to the PLC's symbol configuration (in CODESYS, the Symbol Configuration object) and download the PLC program. |
+| **not a valid node id (BadNodeIdInvalid)** | The address isn't written as a valid OPC-UA node ID. | Correct the address, or browse the server and import the tag again. |
+| **not a variable (BadAttributeIdInvalid)** | The address points to a folder or object, not a value. | Point the tag at the variable itself; browsing the server shows which nodes are variables. |
+| **server monitored-item limit (BadTooManyMonitoredItems)** | The PLC accepts fewer subscribed values than the HMI has tags. | Raise the limit in the PLC's OPC-UA server settings, or remove tags you don't need. |
+| **the server does not allow reading it (BadNotReadable)** or **access denied for this user (BadUserAccessDenied)** | The PLC doesn't allow this value to be read, or not by the user the HMI connects as. | Give the variable read access in the PLC, or connect with a user that has it. |
+
+The HMI tries refused tags again every time the data source reconnects and whenever the tag list changes, so a fix in the PLC or in the tag list takes effect without restarting the HMI. Press **Reconnect** after a PLC change.
+
+If the PLC refuses subscriptions entirely, the status line shows **Server refused subscriptions** with the PLC's reason, and every tag on that data source shows `bad`. Check the PLC's OPC-UA server settings for the number of subscriptions or sessions it allows.
+
 ---
 
 ## Importing Tags from Files

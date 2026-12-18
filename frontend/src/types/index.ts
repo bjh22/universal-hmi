@@ -219,6 +219,26 @@ export interface DataSourceData {
   enabled: boolean;
   connected: boolean;
   config?: Record<string, unknown>;
+  /** OPC UA only: how the live-value subscription stands. Null for other protocols. */
+  subscription?: SubscriptionStatus | null;
+}
+
+/** Live-value subscription state of an OPC UA data source, as the backend reports it. */
+export interface SubscriptionStatus {
+  subscribed: number;
+  refused: number;
+  /** Reason text -> number of tags refused for it. */
+  refused_reasons: Record<string, number>;
+  /** The first few refused addresses, so the user knows which tags to fix. */
+  refused_addresses?: string[];
+  subscriptions: number;
+  error: string | null;
+  publishing_interval_ms: number;
+  sampling_interval_ms: number;
+  /** What the PLC agreed to; null until the first subscription is made. */
+  revised_publishing_interval_ms: number | null;
+  /** Limits the PLC reported on connect (null when it reports none). */
+  server_limits: Record<string, number | null>;
 }
 
 /** Real-time datasource connection status broadcast via WebSocket */

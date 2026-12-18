@@ -1,10 +1,11 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { Plus, Pencil, Trash2, X, Plug, Unplug, FolderSearch } from 'lucide-react';
 import { api } from '../../lib/api';
 import { PROTOCOL_CONFIGS } from '../../lib/protocolConfigs';
 import { DeleteConfirmDialog, Field, inputCls } from './shared';
 import { TouchTextInput } from '../widgets/TouchTextInput';
 import { TagDialog, BrowseTagsDialog } from './TagsSettings';
+import { OpcuaAdvancedFields, SubscriptionStatusLine } from './OpcuaSubscription';
 import type { Tag, TagLabel, DataSourceData, ProtocolType } from '../../types';
 
 // ─── Data Source Dialog ───
@@ -76,6 +77,10 @@ function DataSourceDialog({ ds, onSave, onClose }: {
             </fieldset>
           )}
 
+          {form.protocol === 'opcua' && (
+            <OpcuaAdvancedFields config={form.config} onChange={config => setForm(f => ({ ...f, config }))} />
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={onClose} className="px-4 py-2 bg-[var(--hmi-bg-input)] rounded-lg text-sm text-[var(--hmi-text-secondary)] hover:bg-[var(--hmi-border-subtle)]">Cancel</button>
             <button type="submit" className="px-4 py-2 bg-[var(--hmi-accent)] rounded-lg text-sm text-white hover:bg-[var(--hmi-accent-dark)]">{form.id != null ? 'Save' : 'Create'}</button>
@@ -85,6 +90,9 @@ function DataSourceDialog({ ds, onSave, onClose }: {
     </div>
   );
 }
+
+// How often the list refreshes OPC UA subscription status.
+const STATUS_REFRESH_MS = 5000;
 
 // ─── Data Sources Settings Tab ───
 export interface DataSourcesSettingsProps {
@@ -103,6 +111,15 @@ export function DataSourcesSettings({ tags, dataSources, allLabels, canManage, l
   const [browseDs, setBrowseDs] = useState<DataSourceData | null>(null);
   const [connectingId, setConnectingId] = useState<number | null>(null);
   const [editTag, setEditTag] = useState<(Omit<Tag, 'id'> & { id?: number }) | null>(null);
+
+  // OPC UA subscription counts settle a moment after connecting and change when
+  // tags change, so refresh the list every few seconds while it is on screen.
+  const hasOpcua = dataSources.some(ds => ds.protocol === 'opcua');
+  useEffect(() => {
+    if (!hasOpcua) return;
+    const timer = window.setInterval(loadDataSources, STATUS_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [hasOpcua, loadDataSources]);
 
   const handleSaveDs = useCallback(async (data: { id?: number; name: string; protocol: ProtocolType; enabled: boolean; config: Record<string, unknown> }) => {
     try {
@@ -179,6 +196,9 @@ export function DataSourcesSettings({ tags, dataSources, allLabels, canManage, l
                   <span className="ml-1" title={`Detected prefix: ${ds.config.address_prefix}`}> {'\u2022'} Prefix: <span className="font-mono">{ds.config.address_prefix}</span></span>
                 )}
               </div>
+              {ds.protocol === 'opcua' && ds.connected && ds.subscription && (
+                <SubscriptionStatusLine status={ds.subscription} />
+              )}
             </div>
             <span className={`text-xs px-2 py-1 rounded flex-shrink-0 ${ds.connected ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'}`}>
               {ds.connected ? 'Connected' : 'Disconnected'}

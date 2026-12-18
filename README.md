@@ -32,7 +32,7 @@ This HMI runs in a web browser — think of it like a Rockwell FactoryTalk or CO
 
 ## Features
 
-- **Real-time value display** — tag values update in the browser every 500 ms via WebSocket (similar to how a traditional HMI polls a PLC, but push-based)
+- **Real-time value display** — OPC-UA tags use subscriptions, so the PLC sends only changed values and they reach the browser over WebSocket in about 150 ms (Modbus and EtherNet/IP are still polled)
 - **Drag-and-drop screen designer** — build screens visually with a widget palette, property panel, undo/redo, copy/paste, z-order, and grid snapping (like a Rockwell FTView or CODESYS screen editor, but in the browser)
 - **Two layout modes** — responsive grid (adapts to screen size) and pixel-perfect absolute positioning (for dedicated panel PCs with fixed resolution)
 - **Widget library** — status indicators, gauges, counters, toggles, command buttons, parameter inputs, text labels, OEE display, alarm summary, multi-value groups, dropdown selects, trend charts, ZPL label previews

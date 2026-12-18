@@ -29,6 +29,8 @@ class DataSourceOut(BaseModel):
     enabled: bool
     connected: bool
     config: dict = {}
+    # OPC UA only: subscribed and refused tag counts, intervals and server limits.
+    subscription: dict | None = None
 
     @field_validator("config", mode="before")
     @classmethod
@@ -55,6 +57,7 @@ async def list_datasources(
         driver = driver_manager.get_driver(ds.id)
         if driver:
             ds.connected = driver.connected
+            ds.subscription = getattr(driver, "subscription_status", None)
     return sources
 
 
