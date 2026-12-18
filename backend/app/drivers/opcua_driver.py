@@ -37,6 +37,14 @@ _SERVER_LIMIT_READ_TIMEOUT = 5.0
 # Timeout (s) for closing an old client before a new one is made
 _CLOSE_TIMEOUT = 5.0
 
+# While asyncua is reconnecting, a read or write waits this long (s) for the
+# connection before failing, so a write or job download fails quickly with an
+# error instead of hanging for asyncua's default 60 s.
+_RECONNECT_REQUEST_TIMEOUT = 5.0
+
+# Longest wait (s) between asyncua's reconnect attempts
+_RECONNECT_MAX_DELAY = 30.0
+
 # Server capability nodes read and logged on connect. Missing or 0 means the
 # server reports no limit (OPC UA Part 5, ServerCapabilities and OperationLimits).
 _SERVER_LIMIT_NODES = {
@@ -96,6 +104,8 @@ class OpcuaDriver(ProtocolDriver):
         self._fallbacks_since_warning: int = 0
         # Reusable concurrency limiter for parallel OPC UA reads
         self._read_semaphore: asyncio.Semaphore = asyncio.Semaphore(_MAX_CONCURRENT_READS)
+        # Watches the asyncua client's state to keep self.connected current
+        self._state_task: asyncio.Task | None = None
         # Limits the server reported on the last connect (name -> value, None if not reported)
         self.server_limits: dict[str, int | None] = {}
         # Consecutive read failure counter — used to detect dead sessions
@@ -106,12 +116,22 @@ class OpcuaDriver(ProtocolDriver):
     def address_prefix(self) -> str | None:
         return self._address_prefix
 
+    @property
+    def recovers_itself(self) -> bool:
+        # Once the first connect succeeds, asyncua's auto-reconnect owns recovery for
+        # the life of this client: it resumes the same session where it can (so the
+        # server keeps its subscriptions) and re-creates them where it can't.
+        return self._client is not None
+
     async def _close_client(self) -> None:
         """Close the current client, if any, so its session doesn't linger on the server.
 
         Every connect() used to build a new Client without closing the old one, which
         left the old session (and later its subscriptions) open on the PLC.
         """
+        task, self._state_task = self._state_task, None
+        if task is not None:
+            task.cancel()
         client, self._client = self._client, None
         if client is None:
             return
@@ -150,8 +170,18 @@ class OpcuaDriver(ProtocolDriver):
                 self._client.set_password(password)
 
             timeout = self.config.get("connect_timeout", 10)
-            await asyncio.wait_for(self._client.connect(), timeout=timeout)
+            await asyncio.wait_for(
+                self._client.connect(
+                    auto_reconnect=True,
+                    reconnect_request_timeout=float(
+                        self.config.get("reconnect_request_timeout", _RECONNECT_REQUEST_TIMEOUT)
+                    ),
+                    reconnect_max_delay=_RECONNECT_MAX_DELAY,
+                ),
+                timeout=timeout,
+            )
             self.connected = True
+            self._state_task = asyncio.create_task(self._watch_client_state(self._client))
             self._consecutive_failures = 0
             self._browse_cache.clear()
             self._variant_type_cache.clear()
@@ -163,6 +193,43 @@ class OpcuaDriver(ProtocolDriver):
             self.connected = False
             await self._close_client()
             raise
+
+    async def _watch_client_state(self, client: Any) -> None:
+        """Follow the asyncua client's state: connected only while it is CONNECTED.
+
+        asyncua reconnects on its own (auto_reconnect). While it does, the driver
+        reports disconnected so the tag engine shows this source's tags as bad, and
+        it reports connected again once asyncua has the session back.
+        """
+        try:
+            async with client.subscribe_state() as states:
+                self._on_client_state(client.state)
+                while True:
+                    self._on_client_state(await states.next_change())
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.warning(f"OPC UA driver {self.name}: stopped following connection state ({e})")
+
+    def _on_client_state(self, state: Any) -> None:
+        from asyncua.client.ua_client import UaClientState
+
+        connected = state is UaClientState.CONNECTED
+        if connected == self.connected:
+            return
+        self.connected = connected
+        if connected:
+            self._consecutive_failures = 0
+            logger.info(f"OPC UA driver {self.name}: reconnected")
+            self._on_reconnected()
+        else:
+            logger.warning(
+                f"OPC UA driver {self.name}: connection lost ({state.name}), "
+                f"reconnecting automatically; its tags show bad until it is back"
+            )
+
+    def _on_reconnected(self) -> None:
+        """Hook run each time asyncua restores the connection."""
 
     async def _read_server_limits(self) -> None:
         """Read the server's subscription, monitored-item and read limits, and log them.
@@ -325,6 +392,11 @@ class OpcuaDriver(ProtocolDriver):
                     f"poll failures — marking connection as lost"
                 )
                 self.connected = False
+                # Have asyncua's supervisor treat it as a lost connection and reconnect
+                try:
+                    self._client.uaclient.notify_transport_lost()
+                except Exception:
+                    pass
         else:
             self._consecutive_failures = 0
 

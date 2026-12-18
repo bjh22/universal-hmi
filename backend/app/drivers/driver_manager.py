@@ -89,7 +89,7 @@ class DriverManager:
         async def _reconnect():
             delay = 2
             attempts = 0
-            while not driver.connected and attempts < max_retries:
+            while not driver.connected and not driver.recovers_itself and attempts < max_retries:
                 await asyncio.sleep(delay)
                 attempts += 1
                 try:
@@ -144,6 +144,11 @@ class DriverManager:
         """
         driver = self._drivers.get(datasource_id)
         if not driver:
+            return
+        # Drivers such as OPC UA (asyncua auto-reconnect) recover on their own once
+        # their first connect has succeeded; a second, app-side reconnect would only
+        # tear down the session they are trying to resume.
+        if driver.recovers_itself:
             return
         # Don't schedule a second reconnect if one is already running
         existing = self._reconnect_tasks.get(datasource_id)
