@@ -36,6 +36,12 @@ class DriverManager:
     def __init__(self):
         self._drivers: dict[int, ProtocolDriver] = {}  # datasource_id -> driver
         self._reconnect_tasks: dict[int, asyncio.Task] = {}
+        # Called with (datasource_id, driver) for each new driver, before it connects,
+        # so the tag engine can install its callbacks and address list first.
+        self._driver_listeners: list = []
+
+    def add_driver_listener(self, listener) -> None:
+        self._driver_listeners.append(listener)
 
     @property
     def drivers(self) -> dict[int, ProtocolDriver]:
@@ -64,6 +70,12 @@ class DriverManager:
 
         config = json.loads(ds.config) if isinstance(ds.config, str) else ds.config
         driver = driver_cls(name=ds.name, config=config)
+        self._drivers[ds.id] = driver
+        for listener in self._driver_listeners:
+            try:
+                listener(ds.id, driver)
+            except Exception:
+                logger.exception(f"Driver listener failed for {ds.name}")
         try:
             await driver.connect()
             logger.info(f"Connected to {ds.name} ({ds.protocol.value})")
@@ -74,8 +86,6 @@ class DriverManager:
         except Exception as e:
             logger.error(f"Failed to connect to {ds.name}: {e}")
             self._schedule_reconnect(ds.id, driver)
-
-        self._drivers[ds.id] = driver
 
     def _schedule_reconnect(self, ds_id: int, driver: ProtocolDriver, max_retries: int = 50):
         """Schedule exponential-backoff reconnection for a failed driver.

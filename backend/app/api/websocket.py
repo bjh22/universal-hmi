@@ -14,7 +14,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 logger = logging.getLogger(__name__)
 
 from app.core.routing import CommitBeforeResponseRoute
-from app.services.tag_engine import tag_engine
+from app.services.tag_engine import CLOSE_SLOW_CLIENT, tag_engine
 
 router = APIRouter(route_class=CommitBeforeResponseRoute)
 
@@ -44,6 +44,12 @@ async def websocket_endpoint(websocket: WebSocket):
                 # Wait up to 30 seconds for a new update from the tag engine.
                 # asyncio.wait_for raises TimeoutError if nothing arrives in time.
                 msg = await asyncio.wait_for(queue.get(), timeout=30.0)
+                if msg is CLOSE_SLOW_CLIENT:
+                    # Too slow to keep up: close so the browser reconnects and gets
+                    # a fresh snapshot, rather than carrying on with missed updates.
+                    # 1013 = "try again later".
+                    await websocket.close(code=1013)
+                    break
                 await websocket.send_json(msg)
             except TimeoutError:
                 # If no updates arrive within 30 seconds, send a keepalive message

@@ -54,7 +54,10 @@ class Settings(BaseSettings):
     auto_logout_minutes: int = 30
 
     # WebSocket
-    ws_update_interval_ms: int = 500  # How often tag values are pushed to clients
+    ws_update_interval_ms: int = 500  # Simulation and Modbus/EtherNet/IP poll rate
+    # After the first tag change arrives, wait this long to collect more, then send
+    # them to the browsers as one tag_update (caps them at 1000/N messages a second).
+    ws_send_window_ms: int = 50
 
     # Server
     host: str = "0.0.0.0"  # Listen on all network interfaces
