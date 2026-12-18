@@ -16,14 +16,19 @@ from app.services.script_engine import (
     ALLOWED_MODULES,
     ScriptContext,
 )
-from app.services.tag_engine import TagEngine, TagValue
+from app.models.tag import Tag, TagDataType
+from app.services.tag_engine import TagEngine
 
 
 @pytest.fixture
 def engine():
     te = TagEngine()
-    te._values["Tank.Level"] = TagValue(1, "Tank.Level", 42.0, "float")
-    te._values["Pump.Running"] = TagValue(2, "Pump.Running", False, "bool")
+    te.register_tag(Tag(id=1, name="Tank.Level", data_type=TagDataType.FLOAT,
+                        simulation_enabled=False, is_system=False))
+    te.register_tag(Tag(id=2, name="Pump.Running", data_type=TagDataType.BOOL,
+                        simulation_enabled=False, is_system=False))
+    te.set_value("Tank.Level", 42.0)
+    te.set_value("Pump.Running", False)
     return te
 
 
@@ -212,3 +217,95 @@ class TestSafeBuiltinsSurface:
         assert "json" in ALLOWED_MODULES
         assert "re" in ALLOWED_MODULES
         assert "datetime" in ALLOWED_MODULES
+
+
+class _Driver:
+    def __init__(self, connected=True, result=True, delay=0.0):
+        self.connected = connected
+        self._result = result
+        self._delay = delay
+        self.writes = []
+
+    async def write_tag(self, address, value):
+        import asyncio
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        self.writes.append((address, value))
+        return self._result
+
+
+class _Manager:
+    def __init__(self, driver):
+        self._driver = driver
+
+    def get_driver(self, ds_id):
+        return self._driver if ds_id == 7 else None
+
+
+def _device_engine(driver):
+    te = TagEngine()
+    te.set_driver_manager(_Manager(driver))
+    te.register_tag(Tag(id=10, name="Oven.SP", data_type=TagDataType.FLOAT, data_source_id=7,
+                        address="ns=4;s=SP", simulation_enabled=False, is_system=False))
+    te.register_tag(Tag(id=11, name="Counter", data_type=TagDataType.INT,
+                        simulation_enabled=False, is_system=False))
+    te.set_value("Oven.SP", 100.0)
+    return te
+
+
+class TestScriptDeviceWrites:
+    """write_tag() in a script goes to the PLC like a screen write does."""
+
+    async def test_write_reaches_the_device(self):
+        driver = _Driver()
+        te = _device_engine(driver)
+        result = await execute_script("ok = write_tag('Oven.SP', 150)\nlog(str(ok))", te, role="operator")
+        assert result["success"] is True
+        assert result["audit_entries"] == ["True"]
+        assert result["write_errors"] == []
+        assert driver.writes == [("ns=4;s=SP", 150)]
+        assert te.get_value("Oven.SP").value == 150.0
+
+    async def test_failed_write_returns_false_and_is_reported(self):
+        driver = _Driver(connected=False)
+        te = _device_engine(driver)
+        result = await execute_script("ok = write_tag('Oven.SP', 150)\nlog(str(ok))", te, role="operator")
+        assert result["success"] is True
+        assert result["audit_entries"] == ["False"]
+        assert result["write_errors"] == ["Oven.SP: data source is disconnected"]
+        assert te.get_value("Oven.SP").value == 100.0
+
+    async def test_script_can_react_to_a_failed_write(self):
+        te = _device_engine(_Driver(result=False))
+        script = "if not write_tag('Oven.SP', 150):\n    write_tag('Counter', 1)"
+        result = await execute_script(script, te, role="operator")
+        assert result["write_errors"] == ["Oven.SP: the device rejected the write"]
+        assert te.get_value("Counter").value == 1
+
+    async def test_signed_out_script_cannot_write_to_the_device(self):
+        driver = _Driver()
+        te = _device_engine(driver)
+        result = await execute_script(
+            "write_tag('Oven.SP', 150)\nwrite_tag('Counter', 3)", te, role="unauthenticated",
+        )
+        assert driver.writes == []
+        assert result["write_errors"] == ["Oven.SP: sign in to write to the machine"]
+        # Internal tags behave as before for signed-out users.
+        assert te.get_value("Counter").value == 3
+
+    async def test_slow_device_is_bounded_by_script_time_limit(self, monkeypatch):
+        from app.core import config as config_mod
+        monkeypatch.setattr(config_mod.settings, "script_timeout_seconds", 0.2)
+        te = _device_engine(_Driver(delay=2.0))
+        result = await execute_script("write_tag('Oven.SP', 150)", te, role="operator")
+        assert result["write_errors"] == ["Oven.SP: no answer from the device in time"]
+        assert te.get_value("Oven.SP").value == 100.0
+
+    async def test_unknown_tag_reported(self, engine):
+        result = await execute_script("write_tag('Nope', 1)", engine, role="operator")
+        assert result["write_errors"] == ["Nope: Tag not found"]
+
+    async def test_system_tag_still_settable(self, engine):
+        result = await execute_script("write_tag('$ACTIVE_JOB', 'A')", engine)
+        assert result["write_errors"] == []
+        assert engine.get_value("$ACTIVE_JOB").value == "A"

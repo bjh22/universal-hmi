@@ -91,10 +91,62 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
         window.dispatchEvent(new CustomEvent('hmi:login-required'));
       }
     }
-    throw new Error(body.detail || `HTTP ${res.status}`);
+    throw Object.assign(new Error(body.detail || `HTTP ${res.status}`), { status: res.status });
   }
   if (res.status === 204) return undefined as T;
   return res.json();
+}
+
+/** Event fired when a value from a screen or a script didn't reach its tag.
+ *  WriteErrorNotice listens for it and tells the operator. */
+export const WRITE_FAILED_EVENT = 'hmi:write-failed';
+
+export function reportWriteFailure(message: string) {
+  window.dispatchEvent(new CustomEvent(WRITE_FAILED_EVENT, { detail: { message } }));
+}
+
+export interface ScriptResult {
+  success: boolean;
+  error?: string;
+  audit_entries?: string[];
+  write_errors?: string[];
+}
+
+// Screen widgets call writeTag and executeScript without showing errors
+// themselves, so failures are reported here once for all of them. A 401 is
+// left to the login dialog.
+function writeTag(name: string, value: unknown) {
+  return request('/tags/values/' + encodeURIComponent(name) + '/write', {
+    method: 'POST',
+    body: JSON.stringify({ value }),
+  }).catch((err: unknown) => {
+    const status = (err as { status?: number }).status;
+    if (status !== 401) {
+      const msg = err instanceof Error ? err.message : String(err);
+      reportWriteFailure(msg.startsWith('Write to') ? msg : `Couldn't write ${name}: ${msg}`);
+    }
+    throw err;
+  });
+}
+
+async function executeScript(script: string): Promise<ScriptResult> {
+  let result: ScriptResult;
+  try {
+    result = await request<ScriptResult>('/scripts/execute', {
+      method: 'POST',
+      body: JSON.stringify({ script }),
+    });
+  } catch (err: unknown) {
+    if ((err as { status?: number }).status !== 401) {
+      reportWriteFailure(`Script failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    throw err;
+  }
+  const problems: string[] = [];
+  if (!result.success && result.error) problems.push(`Script failed: ${result.error}`);
+  if (result.write_errors?.length) problems.push(`Script couldn't write ${result.write_errors.join('; ')}`);
+  if (problems.length) reportWriteFailure(problems.join('. '));
+  return result;
 }
 
 // The api object organizes all backend calls by resource (Auth, Tags, Alarms, etc.).
@@ -180,11 +232,7 @@ export const api = {
       body: JSON.stringify({ csv, prefix: prefix || '' }),
     }),
   getTagValues: () => request<Record<string, TagValue>>('/tags/values'),
-  writeTag: (name: string, value: unknown) =>
-    request('/tags/values/' + encodeURIComponent(name) + '/write', {
-      method: 'POST',
-      body: JSON.stringify({ value }),
-    }),
+  writeTag,
 
   // Tag Labels
   getTagLabels: () => request<TagLabel[]>('/tags/labels'),
@@ -367,11 +415,7 @@ export const api = {
     request(`/reason-codes/${id}`, { method: 'DELETE' }),
 
   // Scripts
-  executeScript: (script: string) =>
-    request('/scripts/execute', {
-      method: 'POST',
-      body: JSON.stringify({ script }),
-    }),
+  executeScript,
 
   // Projects
   getProjects: () => request<ProjectData[]>('/projects/'),

@@ -413,6 +413,15 @@ class TagEngine:
             case _:
                 return value
 
+    def writes_to_device(self, tag_name: str) -> bool:
+        """True when write_value() for this tag goes to a PLC or other device
+        (the tag is read from a data source and isn't simulated)."""
+        tag = self._tags.get(tag_name)
+        return bool(
+            tag is not None and tag.data_source_id and tag.address
+            and not tag.simulation_enabled and self._driver_manager
+        )
+
     async def write_value(self, tag_name: str, value) -> WriteResult:
         """Write a tag value. If the tag is read from real hardware (it has a
         data_source_id and address and isn't in simulation), the write is routed
