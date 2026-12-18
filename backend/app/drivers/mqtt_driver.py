@@ -50,6 +50,11 @@ class MqttDriver(ProtocolDriver):
                 pass
         self.connected = False
 
+    @property
+    def pushes_values(self) -> bool:
+        # Every broker message is pushed to the tag engine as it arrives
+        return True
+
     async def _listen(self):
         try:
             async for message in self._client.messages:
@@ -58,23 +63,44 @@ class MqttDriver(ProtocolDriver):
                     payload = json.loads(message.payload.decode())
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     payload = message.payload.decode()
-                self._values[topic] = payload
+                self._handle_message(topic, payload)
         except asyncio.CancelledError:
             pass
 
-    async def read_tag(self, address: str) -> Any:
-        """Address format: 'topic' or 'topic:json_path' (e.g. 'sensors/temp:value')."""
+    def _handle_message(self, topic: str, payload: Any) -> None:
+        """Store a broker message and push the tag values it carries."""
+        self._values[topic] = payload
+        updates = []
+        for address in self._addresses:
+            if address.split(":", 1)[0] == topic:
+                value = self._extract(address)
+                if value is not None:
+                    updates.append((address, value, "good"))
+        self._emit_values(updates)
+
+    def _extract(self, address: str) -> Any:
         parts = address.split(":", 1)
-        topic = parts[0]
-        value = self._values.get(topic)
+        value = self._values.get(parts[0])
         if value is not None and len(parts) > 1:
-            json_path = parts[1]
             try:
-                for key in json_path.split("."):
+                for key in parts[1].split("."):
                     value = value[key]
             except (KeyError, TypeError, IndexError):
                 return None
         return value
+
+    def set_addresses(self, addresses: dict[str, dict]) -> None:
+        super().set_addresses(addresses)
+        # Push what the broker already sent for addresses that are new to us
+        self._emit_values([
+            (address, value, "good")
+            for address in self._addresses
+            if (value := self._extract(address)) is not None
+        ])
+
+    async def read_tag(self, address: str) -> Any:
+        """Address format: 'topic' or 'topic:json_path' (e.g. 'sensors/temp:value')."""
+        return self._extract(address)
 
     async def write_tag(self, address: str, value: Any) -> bool:
         if not self._client:
