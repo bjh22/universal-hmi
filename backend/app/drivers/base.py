@@ -13,6 +13,15 @@ class ProtocolDriver(ABC):
         self.connected = False
 
     @property
+    def recovers_itself(self) -> bool:
+        """True when the driver restores a lost connection on its own.
+
+        The DriverManager only schedules its own reconnect retries for drivers
+        that don't (and, for every driver, until the first connect succeeds).
+        """
+        return False
+
+    @property
     def address_prefix(self) -> str | None:
         """Return the detected address prefix, if any."""
         return None
