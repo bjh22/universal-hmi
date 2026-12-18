@@ -73,3 +73,53 @@ async def test_connect_button_replaces_driver_without_leaking(opcua_server):
     finally:
         await manager.disconnect_all()
     assert opcua_server.session_count() == 0
+
+
+import pytest
+
+from app.drivers.opcua_driver import _endpoint_url
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("opc.tcp://192.168.10.10", "opc.tcp://192.168.10.10:4840"),
+    ("opc.tcp://192.168.10.10/", "opc.tcp://192.168.10.10:4840/"),
+    ("opc.tcp://plc.local/freeopcua/server", "opc.tcp://plc.local:4840/freeopcua/server"),
+    ("opc.tcp://192.168.10.10:4841", "opc.tcp://192.168.10.10:4841"),
+    ("  opc.tcp://192.168.10.10:4840 ", "opc.tcp://192.168.10.10:4840"),
+    ("192.168.10.10", "opc.tcp://192.168.10.10:4840"),
+    ("opc.tcp://[fe80::1]", "opc.tcp://[fe80::1]:4840"),
+    ("", "opc.tcp://localhost:4840"),
+    (None, "opc.tcp://localhost:4840"),
+])
+def test_endpoint_without_a_port_uses_4840(raw, expected):
+    assert _endpoint_url(raw) == expected
+
+
+async def test_endpoint_without_a_port_connects_to_4840(monkeypatch):
+    """asyncua used to get port None from such a URL, which Windows rejects (WinError 10049)."""
+    import asyncua
+
+    tried = []
+
+    async def fake_connect(self, *args, **kwargs):
+        tried.append((self.server_url.hostname, self.server_url.port))
+        raise OSError("refused")
+
+    monkeypatch.setattr(asyncua.Client, "connect", fake_connect)
+    driver = OpcuaDriver("plc", {"endpoint": "opc.tcp://192.168.10.10", "connect_timeout": 2})
+    with pytest.raises(ConnectionError) as info:
+        await driver.connect()
+    assert tried == [("192.168.10.10", 4840)]
+    assert str(info.value) == "could not connect to 192.168.10.10 port 4840: refused"
+
+
+async def test_failed_connect_names_host_and_port():
+    driver = OpcuaDriver("plc", {"endpoint": "opc.tcp://127.0.0.1:1/none", "connect_timeout": 2})
+    with pytest.raises(ConnectionError, match=r"could not connect to 127\.0\.0\.1 port 1: "):
+        await driver.connect()
+
+
+async def test_bad_port_is_named():
+    driver = OpcuaDriver("plc", {"endpoint": "opc.tcp://plc:notaport", "connect_timeout": 2})
+    with pytest.raises(ConnectionError, match="invalid port"):
+        await driver.connect()
