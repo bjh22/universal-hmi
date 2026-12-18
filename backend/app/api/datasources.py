@@ -102,6 +102,7 @@ async def delete_datasource(
     ds = await session.get(DataSource, ds_id)
     if not ds:
         raise HTTPException(status_code=404, detail="Data source not found")
+    await driver_manager.disconnect_source(ds_id)
     await session.delete(ds)
 
 

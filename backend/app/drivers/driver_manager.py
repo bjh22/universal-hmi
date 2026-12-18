@@ -58,6 +58,10 @@ class DriverManager:
             logger.warning(f"No driver for protocol: {ds.protocol}")
             return
 
+        # Close the driver being replaced (Connect button, config edit) so its
+        # session doesn't stay open on the device alongside the new one.
+        await self.disconnect_source(ds.id)
+
         config = json.loads(ds.config) if isinstance(ds.config, str) else ds.config
         driver = driver_cls(name=ds.name, config=config)
         try:
@@ -105,6 +109,18 @@ class DriverManager:
         if ds_id in self._reconnect_tasks:
             self._reconnect_tasks[ds_id].cancel()
         self._reconnect_tasks[ds_id] = asyncio.create_task(_reconnect())
+
+    async def disconnect_source(self, ds_id: int) -> None:
+        """Stop retries for a data source and disconnect its driver, if it has one."""
+        task = self._reconnect_tasks.pop(ds_id, None)
+        if task:
+            task.cancel()
+        driver = self._drivers.pop(ds_id, None)
+        if driver:
+            try:
+                await driver.disconnect()
+            except Exception as e:
+                logger.debug(f"Disconnecting {driver.name} failed: {e}")
 
     async def disconnect_all(self):
         for task in self._reconnect_tasks.values():

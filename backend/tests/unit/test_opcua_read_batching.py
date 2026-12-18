@@ -127,15 +127,8 @@ async def test_dead_session_still_marks_connection_lost():
 @pytest.mark.parametrize("server_limit, expected", [(40, 40), (0, 100), (500, 100), (None, 100)])
 async def test_batch_size_follows_server_max_nodes_per_read(server_limit, expected):
     driver = _driver(read_batch_size=100)
-    limit_node = MagicMock()
-    if server_limit is None:
-        limit_node.read_value = AsyncMock(side_effect=ua.UaStatusCodeError(ua.StatusCodes.BadNodeIdUnknown))
-    else:
-        limit_node.read_value = AsyncMock(return_value=server_limit)
-    driver._client = MagicMock()
-    driver._client.get_node.return_value = limit_node
-
-    await driver._apply_server_read_limit()
+    driver.server_limits = {"MaxNodesPerRead": server_limit}
+    driver._apply_server_read_limit()
     assert driver._read_batch_size == expected
 
 

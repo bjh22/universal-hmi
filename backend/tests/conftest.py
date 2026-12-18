@@ -143,3 +143,12 @@ async def test_client(db_engine, seeded_db):
         yield client
 
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def opcua_server():
+    """A local asyncua server with three variables (see tests/opcua_test_server.py)."""
+    from tests.opcua_test_server import local_opcua_server
+
+    async with local_opcua_server({"speed": 1.5, "count": 7, "running": False}) as srv:
+        yield srv
