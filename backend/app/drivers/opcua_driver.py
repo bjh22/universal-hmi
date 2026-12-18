@@ -94,6 +94,37 @@ _SERVER_LIMIT_NODES = {
 }
 
 
+# Port an opc.tcp endpoint uses when its URL names none (IANA-registered OPC UA port).
+_DEFAULT_OPCUA_PORT = 4840
+
+
+def _endpoint_url(raw: Any) -> str:
+    """The endpoint as asyncua needs it: scheme present and an explicit port.
+
+    asyncua passes the URL's port straight to the socket, so a URL with no port
+    ("opc.tcp://192.168.10.10") tries port 0. Windows answers that with
+    WinError 10049, which names neither the host nor the port.
+    """
+    from urllib.parse import urlsplit, urlunsplit
+
+    url = str(raw or "").strip() or f"opc.tcp://localhost:{_DEFAULT_OPCUA_PORT}"
+    if "://" not in url:
+        url = f"opc.tcp://{url}"
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError as e:
+        raise ValueError(f"OPC UA endpoint {url!r} has an invalid port") from e
+    if port is not None or parts.scheme.lower() != "opc.tcp" or not parts.hostname:
+        return url
+    userinfo, _, _ = parts.netloc.rpartition("@")
+    host = parts.hostname
+    if ":" in host:  # IPv6 literal
+        host = f"[{host}]"
+    netloc = f"{userinfo + '@' if userinfo else ''}{host}:{_DEFAULT_OPCUA_PORT}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
 def _interval_setting(config: dict, key: str, default: float) -> float:
     """An interval from the data source settings, or the default when blank or not a positive number."""
     try:
@@ -336,7 +367,7 @@ class OpcuaDriver(ProtocolDriver):
         try:
             from asyncua import Client
 
-            url = self.config.get("endpoint", "opc.tcp://localhost:4840")
+            url = _endpoint_url(self.config.get("endpoint"))
             self._client = Client(url=url)
             # Request a 30-minute session timeout from the server (milliseconds).
             # The asyncua library sends periodic keepalive requests to renew the
@@ -385,10 +416,24 @@ class OpcuaDriver(ProtocolDriver):
             await self._sync()
             self._sync_task = asyncio.create_task(self._sync_loop())
             self._health_task = asyncio.create_task(self._health_loop())
-        except Exception:
+        except Exception as e:
             self.connected = False
             await self._close_client()
-            raise
+            raise ConnectionError(self._connect_failure(e)) from e
+
+    def _connect_failure(self, error: Exception) -> str:
+        """Why connecting failed, naming the host and port that were tried."""
+        from urllib.parse import urlsplit
+
+        detail = str(error) or type(error).__name__
+        if isinstance(error, (asyncio.TimeoutError, TimeoutError)) and not str(error):
+            detail = "no answer before the connect timeout"
+        try:
+            parts = urlsplit(_endpoint_url(self.config.get("endpoint")))
+            where = f"{parts.hostname} port {parts.port}"
+        except ValueError:
+            where = repr(self.config.get("endpoint"))
+        return f"could not connect to {where}: {detail}"
 
     async def _watch_client_state(self, client: Any) -> None:
         """Follow the asyncua client's state: connected only while it is CONNECTED.
