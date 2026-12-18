@@ -38,7 +38,7 @@ These come from the **Demo** project (File > New Project... > Demo), a packaging
 
 ## Features
 
-- **Real-time value display** — tag values update in the browser every 500 ms via WebSocket (similar to how a traditional HMI polls a PLC, but push-based)
+- **Real-time value display** — OPC-UA tags use subscriptions, so the PLC sends only changed values and they reach the browser over WebSocket in about 150 ms (Modbus and EtherNet/IP are still polled)
 - **Drag-and-drop screen designer** — build screens visually with a widget palette, property panel, undo/redo, copy/paste, z-order, and grid snapping (like a Rockwell FTView or CODESYS screen editor, but in the browser)
 - **Two layout modes** — pixel-perfect absolute positioning (the default for new screens, for dedicated panel PCs with fixed resolution) and a responsive grid (adapts to screen size)
 - **Widget library** — status indicators, light indicators, gauges, counters, text values, toggles, buttons, parameter inputs, dropdown selects, control groups, text labels, containers, screen templates, OEE display, alarm summary, auto-fill tag lists, trend charts, QR codes, ZPL label previews, and Cognex and Zebra device panels

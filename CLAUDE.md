@@ -188,7 +188,7 @@ See `DEVELOPER.md` → "Creating a Plugin Integration" for a full walkthrough wi
 - `frontend/src/lib/api.ts` — HTTP client with all endpoints
 - `frontend/src/hooks/useWebSocket.ts` — Real-time data connection
 - `backend/app/main.py` — FastAPI app setup and lifespan
-- `backend/app/services/tag_engine.py` — Tag polling, simulation, value store
+- `backend/app/services/tag_engine.py` — Value store, `ingest()` for pushed OPC UA changes, polling for Modbus/EtherNet/IP, simulation, WebSocket send window
 - `backend/app/core/config.py` — Settings (env vars with `HMI_` prefix)
 - `backend/app/api/deps.py` — Auth dependencies (`require_role`)
 - `backend/app/services/reporting_service.py` — On-demand report computation from trend + alarm data

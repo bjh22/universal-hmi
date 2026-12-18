@@ -8,6 +8,8 @@ import asyncio
 import logging
 import time
 
+import pytest
+
 from app.drivers.opcua_driver import OpcuaDriver
 from tests.opcua_test_server import local_opcua_server
 
@@ -128,6 +130,7 @@ class TestRefused:
                 ]
                 refused = [a for a, (v, q) in rec.latest.items() if q == "bad"]
                 assert len(refused) == 3
+                assert status["refused_addresses"] == sorted(refused)
                 warning = [r.getMessage() for r in caplog.records if "refused" in r.getMessage()]
                 assert len(warning) == 1
                 assert "subscribed 5 tags, 3 refused" in warning[0]
@@ -197,3 +200,16 @@ class TestNoPolling:
                 assert srv.tag_reads() == [[t1, t2]]
             finally:
                 await driver.disconnect()
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (None, 100.0), ("", 100.0), ("250", 250.0), (50, 50.0), (0, 100.0), (-5, 100.0), ("fast", 100.0),
+])
+def test_interval_settings_fall_back_to_default(raw, expected):
+    config = {"endpoint": "opc.tcp://localhost:4840"}
+    if raw is not None:
+        config["publishing_interval_ms"] = raw
+        config["sampling_interval_ms"] = raw
+    driver = OpcuaDriver("PLC", config)
+    assert driver.publishing_interval_ms == expected
+    assert driver.sampling_interval_ms == expected
