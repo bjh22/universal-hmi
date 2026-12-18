@@ -126,7 +126,8 @@ class TestSubscribing:
             await _wait_for(lambda: rec.latest(running))
             assert driver._items[running].queue_size == 10
             assert driver._items[speed].queue_size == 1
-            data = driver._sub._monitored_items[driver._items[running].client_handle]
+            item = driver._items[running]
+            data = item.sub._monitored_items[item.client_handle]
             assert data.queuesize == 10
             rec.clear()
             # A pulse shorter than the publishing interval still shows both edges
@@ -145,7 +146,7 @@ class TestTagListChanges:
         driver, rec = await _connected(opcua_server, {speed: _opts(deadband=5.0)})
         try:
             await _wait_for(lambda: rec.latest(speed))
-            sub = driver._sub
+            sub = driver._subs[0]
             handle = driver._items[speed].server_handle
 
             # Add a tag
@@ -169,7 +170,7 @@ class TestTagListChanges:
             await opcua_server.write("count", 8)
             await asyncio.sleep(0.4)
             assert rec.latest(count) is None
-            assert driver._sub is sub  # same subscription throughout
+            assert driver._subs == [sub]  # same subscription throughout
             assert opcua_server.subscription_count() == 1
         finally:
             await driver.disconnect()
@@ -189,7 +190,7 @@ class TestTagListChanges:
             # Warned once, even when the tag list is sent again
             driver.set_addresses({speed: _opts(), missing: _opts()})
             await asyncio.sleep(0.4)
-            warnings = [r for r in caplog.records if "will not monitor" in r.getMessage()]
+            warnings = [r for r in caplog.records if "1 refused" in r.getMessage()]
             assert len(warnings) == 1
             # Removing the tag clears it
             driver.set_addresses({speed: _opts()})
@@ -232,20 +233,20 @@ class TestFilterRefused:
                 return ua.StatusCode(ua.StatusCodes.BadFilterNotAllowed)
             return 100 + req.RequestedParameters.ClientHandle
 
-        driver._sub = FakeSub([refuse_filters, refuse_filters])
+        driver._subs = [FakeSub([refuse_filters, refuse_filters])]
         await driver._create_items([("ns=2;s=A", 0.5, 1), ("ns=2;s=B", None, 1)])
         assert set(driver._items) == {"ns=2;s=A", "ns=2;s=B"}
         assert not driver._items["ns=2;s=A"].filtered
         assert driver._items["ns=2;s=A"].deadband == 0.5  # HMI still applies it
         assert driver.refused == {}
-        assert len(driver._sub.requests) == 2
-        assert [r.RequestedParameters.Filter for r in driver._sub.requests[1]] == [None]
+        assert len(driver._subs[0].requests) == 2
+        assert [r.RequestedParameters.Filter for r in driver._subs[0].requests[1]] == [None]
         assert rec.updates == []
 
     async def test_other_refusals_show_the_tag_bad(self):
         driver = OpcuaDriver("plc", {"endpoint": "opc.tcp://x"})
         rec = Recorder(driver)
-        driver._sub = FakeSub([lambda r: ua.StatusCode(ua.StatusCodes.BadNotReadable)])
+        driver._subs = [FakeSub([lambda r: ua.StatusCode(ua.StatusCodes.BadNotReadable)])]
         await driver._create_items([("ns=2;s=A", None, 1)])
         assert driver._items == {}
         assert "BadNotReadable" in driver.refused["ns=2;s=A"]
@@ -306,12 +307,13 @@ class TestDeadSubscription:
             await _wait_for(lambda: rec.latest(speed))
             assert driver._dead_after() == pytest.approx(2.0)  # 100 ms x 10 x 2
             # Pretend nothing has come for a long time
-            driver._last_publish = time.monotonic() - 60
+            sub = driver._subs[0]
+            driver._last_publish[id(sub)] = time.monotonic() - 60
             await _wait_for(lambda: rec.latest(speed) == (None, "bad"), 2)
-            assert driver._sub_dead
+            assert id(sub) in driver._dead
             # The next keep-alive (every second) brings the value back, unchanged
             await _wait_for(lambda: rec.latest(speed) == (1.5, "good"), 3)
-            assert not driver._sub_dead
+            assert id(sub) not in driver._dead
         finally:
             await driver.disconnect()
 
@@ -361,7 +363,7 @@ class TestRecovery:
         await _wait_for(lambda: rec.latest(speed))
         await driver.disconnect()
         await _wait_for(lambda: opcua_server.subscription_count() == 0)
-        assert driver._sub is None and driver._items == {}
+        assert driver._subs == [] and driver._items == {}
 
 
 class Manager:

@@ -1,0 +1,199 @@
+"""Server limits, refused tags and one-press reads (plan step 5).
+
+The asyncua test server has no monitored-item limits of its own, so
+LocalOpcuaServer.limit_monitored_items() makes it answer as a limited server would.
+"""
+
+import asyncio
+import logging
+import time
+
+from app.drivers.opcua_driver import OpcuaDriver
+from tests.opcua_test_server import local_opcua_server
+
+NAMES = [f"t{i}" for i in range(8)]
+
+
+async def _wait_for(predicate, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not met in time")
+        await asyncio.sleep(0.02)
+
+
+class Recorder:
+    def __init__(self, driver):
+        self.latest: dict = {}
+        driver.set_change_callback(self._take)
+
+    def _take(self, updates):
+        for addr, value, quality in updates:
+            self.latest[addr] = (value, quality)
+
+
+def _server():
+    return local_opcua_server({name: float(i) for i, name in enumerate(NAMES)})
+
+
+async def _connect(srv, names=NAMES, **config):
+    driver = OpcuaDriver("plc", {"endpoint": srv.endpoint, **config})
+    rec = Recorder(driver)
+    driver.set_addresses({srv.address(n): {"deadband": None, "alarm": False} for n in names})
+    await driver.connect()
+    return driver, rec
+
+
+def _good(rec, srv, names=NAMES):
+    return all(rec.latest.get(srv.address(n), (None, ""))[1] == "good" for n in names)
+
+
+class TestCallSize:
+    async def test_items_are_created_in_calls_of_the_server_limit(self):
+        async with _server() as srv:
+            await srv.set_limit("MaxMonitoredItemsPerCall", 3)
+            srv.limit_monitored_items(per_call=3)
+            calls = []
+            service = srv.server.iserver.subscription_service
+            limited = service.create_monitored_items
+
+            async def counting(params, read_denial=None):
+                calls.append(len(params.ItemsToCreate))
+                return await limited(params, read_denial)
+
+            service.create_monitored_items = counting
+            driver, rec = await _connect(srv)
+            try:
+                assert driver._items_per_call == 3
+                await _wait_for(lambda: _good(rec, srv))
+                assert calls == [3, 3, 2]
+                assert driver.refused == {}
+            finally:
+                await driver.disconnect()
+
+    async def test_call_size_is_halved_when_the_server_refuses_a_call(self, caplog):
+        caplog.set_level(logging.WARNING, logger="app.drivers.opcua_driver")
+        async with _server() as srv:
+            # The server reports no per-call limit but refuses more than 3 at once
+            srv.limit_monitored_items(per_call=3)
+            driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: _good(rec, srv))
+                assert driver._items_per_call <= 3
+                assert driver.subscription_status["subscribed"] == 8
+                assert any("in one call" in r.getMessage() for r in caplog.records)
+            finally:
+                await driver.disconnect()
+
+
+class TestSplitting:
+    async def test_full_subscription_overflows_into_a_new_one(self):
+        async with _server() as srv:
+            srv.limit_monitored_items(per_subscription=3)
+            driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: _good(rec, srv))
+                assert sorted(srv.monitored_item_counts()) == [2, 3, 3]
+                assert driver.subscription_status["subscriptions"] == 3
+                assert driver.refused == {}
+                # Values on every subscription keep coming
+                await srv.write("t7", 70.0)
+                await _wait_for(lambda: rec.latest[srv.address("t7")] == (70.0, "good"), 2)
+            finally:
+                await driver.disconnect()
+
+    async def test_configured_cap_splits_without_refusals(self):
+        async with _server() as srv:
+            driver, rec = await _connect(srv, max_items_per_subscription=4)
+            try:
+                await _wait_for(lambda: _good(rec, srv))
+                assert srv.monitored_item_counts() == [4, 4]
+            finally:
+                await driver.disconnect()
+
+
+class TestRefused:
+    async def test_items_past_the_server_limit_show_bad_and_are_retried(self, caplog):
+        caplog.set_level(logging.WARNING, logger="app.drivers.opcua_driver")
+        async with _server() as srv:
+            srv.limit_monitored_items(total=5)
+            driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: len(rec.latest) == 8)
+                status = driver.subscription_status
+                assert (status["subscribed"], status["refused"]) == (5, 3)
+                assert status["subscriptions"] == 1  # the empty extra one is deleted
+                assert list(status["refused_reasons"]) == [
+                    "server monitored-item limit (BadTooManyMonitoredItems)"
+                ]
+                refused = [a for a, (v, q) in rec.latest.items() if q == "bad"]
+                assert len(refused) == 3
+                warning = [r.getMessage() for r in caplog.records if "refused" in r.getMessage()]
+                assert len(warning) == 1
+                assert "subscribed 5 tags, 3 refused" in warning[0]
+                assert "BadTooManyMonitoredItems" in warning[0]
+                # Subscribed tags keep updating; nothing polls the refused ones
+                await srv.write("t0", 10.0)
+                await _wait_for(lambda: rec.latest[srv.address("t0")] == (10.0, "good"), 2)
+
+                # The PLC configuration is fixed; after a reconnect they subscribe
+                srv.limit_monitored_items(total=None)
+                srv.server.bserver.clients[0].transport.close()
+                await _wait_for(lambda: _good(rec, srv), 15)
+                assert driver.refused == {}
+                assert driver.subscription_status["subscribed"] == 8
+            finally:
+                await driver.disconnect()
+
+    async def test_refused_tags_are_retried_when_the_tag_list_changes(self):
+        async with _server() as srv:
+            srv.limit_monitored_items(total=5)
+            driver, rec = await _connect(srv, names=NAMES[:7])
+            try:
+                await _wait_for(lambda: len(driver.refused) == 2)
+                srv.limit_monitored_items(total=None)
+                driver.set_addresses(
+                    {srv.address(n): {"deadband": None, "alarm": False} for n in NAMES})
+                await _wait_for(lambda: _good(rec, srv))
+                assert driver.refused == {}
+            finally:
+                await driver.disconnect()
+
+    async def test_subscriptions_refused_entirely(self):
+        async with _server() as srv:
+            srv.limit_subscriptions(0)
+            driver, rec = await _connect(srv, names=NAMES[:2])
+            try:
+                assert driver.connected
+                assert driver.subscription_error.startswith("Server refused subscriptions:")
+                assert "BadTooManySubscriptions" in driver.subscription_error
+                assert all(q == "bad" for v, q in rec.latest.values())
+                assert len(rec.latest) == 2
+                # Allowed again: picked up on the next tag-list change
+                srv.limit_subscriptions(10)
+                driver.set_addresses(
+                    {srv.address(n): {"deadband": None, "alarm": False} for n in NAMES[:3]})
+                await _wait_for(lambda: _good(rec, srv, NAMES[:3]))
+                assert driver.subscription_error is None
+            finally:
+                await driver.disconnect()
+
+
+class TestNoPolling:
+    async def test_no_reads_between_presses_and_one_read_per_press(self):
+        async with _server() as srv:
+            driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: _good(rec, srv))
+                srv.count_reads()
+                # The plan's PLC check watches 10 s; 3 s here keeps the suite quick
+                await asyncio.sleep(3)
+                assert srv.tag_reads() == []
+                # asyncua checks the connection by reading only the server status
+                assert {n for r in srv.reads for n in r} <= {"i=2256", "i=2259"}
+                t1, t2 = srv.address("t1"), srv.address("t2")
+                values = await driver.read_tags_direct([t1, t2])
+                assert values == {t1: 1.0, t2: 2.0}
+                assert srv.tag_reads() == [[t1, t2]]
+            finally:
+                await driver.disconnect()

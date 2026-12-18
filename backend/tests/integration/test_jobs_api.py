@@ -170,3 +170,87 @@ class TestDownloadWriteFailures:
             resp = await test_client.post(f"/api/jobs/{job_id}/download", headers=_auth(admin_token))
         assert resp.status_code == 400
         assert "No settings were written: Oven.Temp (data source is not running)" in resp.json()["detail"]
+
+
+def _now(**values):
+    """What tag_engine.read_now returns: name -> value (None = could not be read)."""
+    from app.services.tag_engine import TagValue
+
+    out = {}
+    for name, value in values.items():
+        tv = TagValue(0, name, value, "float")
+        tv.quality = "bad" if value is None else "good"
+        out[name] = tv
+    return out
+
+
+class TestReadAtThePress:
+    """Guards and upload use the machine's value at the moment of the press."""
+
+    async def _add_job(self, db, guard_value):
+        job = Job(name="Guarded", setpoints=json.dumps({"Oven.Temp": 120}),
+                  download_conditions=json.dumps(
+                      {"guards": [{"tag": "Batch.Count", "value": guard_value}]}))
+        db.add(job)
+        await db.commit()
+        return job.id
+
+    async def test_guard_met_downloads(self, test_client, ranged_tags, admin_token):
+        job_id = await self._add_job(ranged_tags, 0)
+        read = AsyncMock(return_value=_now(**{"Batch.Count": 0}))
+        with patch("app.api.jobs.tag_engine.read_now", new=read), \
+                patch("app.api.jobs.tag_engine.write_value", new=AsyncMock(return_value=True)), \
+                patch("app.api.jobs.tag_engine.set_value"):
+            resp = await test_client.post(f"/api/jobs/{job_id}/download", headers=_auth(admin_token))
+        assert resp.status_code == 200
+        read.assert_awaited_once_with(["Batch.Count"])
+
+    async def test_guard_not_met_writes_nothing(self, test_client, ranged_tags, admin_token):
+        job_id = await self._add_job(ranged_tags, 0)
+        with patch("app.api.jobs.tag_engine.read_now",
+                   new=AsyncMock(return_value=_now(**{"Batch.Count": 4}))), \
+                patch("app.api.jobs.tag_engine.write_value", new=AsyncMock(return_value=True)) as write:
+            resp = await test_client.post(f"/api/jobs/{job_id}/download", headers=_auth(admin_token))
+        assert resp.status_code == 400
+        assert "Batch.Count must be 0 (current: 4)" in resp.json()["detail"]
+        write.assert_not_called()
+
+    async def test_unreadable_guard_writes_nothing(self, test_client, ranged_tags, admin_token):
+        job_id = await self._add_job(ranged_tags, 0)
+        with patch("app.api.jobs.tag_engine.read_now",
+                   new=AsyncMock(return_value=_now(**{"Batch.Count": None}))), \
+                patch("app.api.jobs.tag_engine.write_value", new=AsyncMock(return_value=True)) as write:
+            resp = await test_client.post(f"/api/jobs/{job_id}/download", headers=_auth(admin_token))
+        assert resp.status_code == 400
+        assert "could not be checked: Batch.Count could not be read" in resp.json()["detail"]
+        write.assert_not_called()
+
+    async def test_upload_captures_values_read_now(self, test_client, ranged_tags, admin_token):
+        read = AsyncMock(return_value=_now(**{"Oven.Temp": 181.5, "Belt.Speed": 3}))
+        with patch("app.api.jobs.tag_engine.read_now", new=read):
+            resp = await test_client.post(
+                "/api/jobs/upload-from-machine",
+                json={"name": "Captured", "tag_names": ["Oven.Temp", "Belt.Speed"]},
+                headers=_auth(admin_token),
+            )
+        assert resp.status_code in (200, 201)
+        read.assert_awaited_once_with(["Oven.Temp", "Belt.Speed"])
+        jobs = (await test_client.get("/api/jobs/", headers=_auth(admin_token))).json()
+        captured = next(j for j in jobs if j["name"] == "Captured")
+        setpoints = captured["setpoints"]
+        if isinstance(setpoints, str):
+            setpoints = json.loads(setpoints)
+        assert setpoints == {"Oven.Temp": 181.5, "Belt.Speed": 3}
+
+    async def test_upload_fails_when_a_tag_cannot_be_read(self, test_client, ranged_tags, admin_token):
+        with patch("app.api.jobs.tag_engine.read_now",
+                   new=AsyncMock(return_value=_now(**{"Oven.Temp": 181.5, "Belt.Speed": None}))):
+            resp = await test_client.post(
+                "/api/jobs/upload-from-machine",
+                json={"name": "Partial", "tag_names": ["Oven.Temp", "Belt.Speed"]},
+                headers=_auth(admin_token),
+            )
+        assert resp.status_code == 400
+        assert "could not read Belt.Speed" in resp.json()["detail"]
+        jobs = (await test_client.get("/api/jobs/", headers=_auth(admin_token))).json()
+        assert all(j["name"] != "Partial" for j in jobs)
