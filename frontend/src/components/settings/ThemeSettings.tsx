@@ -252,7 +252,7 @@ export function ThemeSettings() {
   const [editingCustom, setEditingCustom] = useState<{ key: string; preset: ThemePreset } | null>(null);
 
   // Preferences state
-  const [prefLayout, setPrefLayout] = useState('grid');
+  const [prefLayout, setPrefLayout] = useState('absolute');
   const [prefResolution, setPrefResolution] = useState('1920x1080');
   const [prefSaving, setPrefSaving] = useState(false);
   const [prefMsg, setPrefMsg] = useState('');
@@ -560,20 +560,20 @@ export function ThemeSettings() {
           <label className="text-xs text-[var(--hmi-text-secondary)] mb-1.5 block">Default Screen Layout</label>
           <div className="flex gap-2">
             <button
-              onClick={() => { setPrefLayout('grid'); setPrefMsg(''); }}
-              className={`flex-1 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                prefLayout === 'grid' ? 'bg-[var(--hmi-accent)] text-white' : 'bg-[var(--hmi-bg-input)] text-[var(--hmi-text-secondary)] hover:text-[var(--hmi-text-primary)]'
-              }`}
-            >
-              Grid
-            </button>
-            <button
               onClick={() => { setPrefLayout('absolute'); setPrefMsg(''); }}
               className={`flex-1 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                 prefLayout === 'absolute' ? 'bg-[var(--hmi-accent)] text-white' : 'bg-[var(--hmi-bg-input)] text-[var(--hmi-text-secondary)] hover:text-[var(--hmi-text-primary)]'
               }`}
             >
               Absolute
+            </button>
+            <button
+              onClick={() => { setPrefLayout('grid'); setPrefMsg(''); }}
+              className={`flex-1 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                prefLayout === 'grid' ? 'bg-[var(--hmi-accent)] text-white' : 'bg-[var(--hmi-bg-input)] text-[var(--hmi-text-secondary)] hover:text-[var(--hmi-text-primary)]'
+              }`}
+            >
+              Grid
             </button>
           </div>
           <p className="text-xs text-[var(--hmi-text-muted)] mt-1">

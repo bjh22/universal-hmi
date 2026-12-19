@@ -380,10 +380,10 @@ describe('useDesignMode', () => {
 
   // ── Zoom ──
   describe('zoom', () => {
-    it('clamps zoom to 0.5-2 range', () => {
+    it('clamps zoom to 0.25-2 range', () => {
       const { result } = renderHook(() => useDesignMode())
       act(() => result.current.setZoom(0.1))
-      expect(result.current.zoom).toBe(0.5)
+      expect(result.current.zoom).toBe(0.25)
       act(() => result.current.setZoom(5))
       expect(result.current.zoom).toBe(2)
     })

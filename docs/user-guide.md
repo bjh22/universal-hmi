@@ -44,8 +44,10 @@ Screens are the main way to visualize and interact with your process — similar
 2. Click the **+** button in the top-right corner of the screen tab bar.
 3. Enter a **screen name** (e.g., "Motor Overview"). A URL-friendly slug is generated automatically.
 4. Choose a **layout mode**:
+   - **Absolute** (default) — Pixel-perfect fixed layout with a target resolution (e.g., 1920x1080). Best for dedicated panel PCs and touchscreens. At runtime the screen is scaled to fit the display, keeping its proportions.
    - **Grid** — Responsive 12-column layout that adapts to browser width. Best for desktop dashboards.
-   - **Absolute** — Pixel-perfect fixed layout with a target resolution (e.g., 1920x1080). Best for dedicated panel PCs and touchscreens.
+
+   New screens start in the mode set under **Settings → Preferences → Default Screen Layout** (Absolute unless changed).
 5. Click **Create**. The new screen appears as a tab and you can start editing immediately.
 
 ### Entering Design Mode
@@ -93,13 +95,18 @@ In a command-button script, `write_tag(name, value)` writes to the PLC for a PLC
 
 ### Moving, Resizing, and Arranging Widgets
 
-- **Move**: Click and drag a widget to reposition it. Snap-to-grid keeps things aligned. Each drag is one undo step.
+- **Move**: Click and drag a widget to reposition it. Snap-to-grid keeps things aligned; on absolute screens hold **Alt** while dragging to place it freely. Widgets stay inside the canvas. A small label shows the position and size while you drag. Each drag is one undo step.
+- **Move a group** (absolute screens): Select several widgets, then drag any one of them to move them all together. A container's widgets always move with it.
+- **Nudge**: Arrow keys move the selection. On absolute screens: 1 px, or one grid step with **Shift**. On grid screens: one cell.
 - **Move into or out of a container**: Drag a widget over a container until the container's outline turns green and dashed, then let go to put the widget inside it, where you dropped it. On a carousel container it goes on the page that is showing. Drag a widget out of its container and drop it on the canvas to take it out. Containers can't go inside other containers.
-- **Resize**: Drag the corner handle to resize.
+- **Resize**: On absolute screens, drag any edge or corner handle; the opposite edge stays put. Hold **Alt** to resize without snapping. On grid screens, drag the corner handle.
+- **Fit**: On absolute screens, the **Fit** button next to the zoom controls zooms so the whole canvas is in view.
+- **Carousel containers**: Use the page arrows on the container to show and edit one page at a time.
 - **Touch and pen**: Moving, resizing and dragging from the palette also work with a finger or a pen. On empty canvas, a finger scrolls instead of drawing a selection box.
 - **Multi-select**: Click empty canvas space and drag a marquee, or hold **Shift** and click multiple widgets.
 - **Align**: Select multiple widgets, right-click, and choose alignment options (left, right, top, bottom, center).
-- **Distribute**: Select 3+ widgets and distribute spacing evenly (horizontal or vertical).
+- **Distribute**: Select 3+ widgets and make the gaps between them equal (horizontal or vertical). The outermost widgets stay where they are.
+- **Copy, paste, duplicate**: Copying or duplicating a container brings its widgets along. Pasting again places each copy a little further along.
 - **Z-Order**: Use **Ctrl+]** / **Ctrl+[** to bring forward or send backward. **Ctrl+Shift+]** / **Ctrl+Shift+[** for front/back.
 - **Lock**: Lock a widget to prevent accidental moves or deletes. Locked widgets show a lock icon.
 
@@ -132,6 +139,10 @@ In a command-button script, `write_tag(name, value)` writes to the PLC for a PLC
 | `Delete` | Delete selected (with confirmation) |
 | `Shift+Delete` | Delete selected (skip confirmation) |
 | `Escape` | Clear selection |
+| Arrow keys | Nudge selected (absolute: 1 px; grid: one cell) |
+| `Shift` + arrow keys | Nudge by one grid step (absolute screens) |
+| `Alt` while dragging | Move or resize without snapping (absolute screens) |
+| `Shift`/`Ctrl` + click | Add or remove a widget from the selection |
 
 ---
 

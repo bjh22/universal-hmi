@@ -15,7 +15,7 @@ from app.models.user import UserRole
 
 router = APIRouter(prefix="/api/preferences", tags=["preferences"], route_class=CommitBeforeResponseRoute)
 
-DEFAULT_SCREEN_LAYOUT = "grid"
+DEFAULT_SCREEN_LAYOUT = "absolute"
 DEFAULT_SCREEN_RESOLUTION = "1920x1080"
 
 

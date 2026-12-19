@@ -11,6 +11,7 @@
 
 import { useState, useCallback, useMemo, useRef } from 'react';
 import type { Widget, LayoutMode } from '../types';
+import { clampDelta, distributeEvenly, MIN_ABS_SIZE, type Bounds, type Box } from '../lib/absoluteGeometry';
 
 export interface GridSettings {
   cellSize: number;
@@ -55,6 +56,16 @@ export interface DesignModeState {
   deleteSelected: () => void;
   moveWidget: (id: string, x: number, y: number) => void;
   resizeWidget: (id: string, w: number, h: number) => void;
+  /** Set several widgets' positions at once (a group drag). Positions are used as
+   *  given: children of a moved container must be listed too. */
+  moveWidgets: (positions: Array<{ id: string; x: number; y: number }>) => void;
+  /** Set a widget's position and size in one step (resizing from an edge). */
+  setWidgetBounds: (id: string, box: Box) => void;
+  /** Move the selection with the arrow keys. On fixed resolution screens dx/dy are
+   *  pixels and the move stays inside bounds. On grid screens top-level widgets
+   *  move one cell in the direction of dx/dy, and container children move dx/dy px.
+   *  Presses close together make one undo step. */
+  nudgeSelected: (dx: number, dy: number, bounds?: Bounds | null) => void;
   /** Put a widget into a container (parentId set) or take it out (parentId undefined),
    *  at a new position (and optionally a new size and carousel page). */
   reparentWidget: (id: string, parentId: string | undefined, place: ReparentPlacement) => void;
@@ -123,6 +134,67 @@ export const CONTAINER_INNER_GRID = 8;
 // reasonable balance between undo depth and memory usage.
 const MAX_HISTORY = 50;
 
+/** Arrow-key nudges this close together (ms) share one undo step. */
+const NUDGE_MERGE_MS = 1000;
+
+/** Offset (px on fixed resolution screens) for pasted and duplicated widgets. */
+const PASTE_OFFSET = 20;
+
+/** The given widgets plus the children of any containers among them, in the
+ *  order they appear in the widget list (so drawing order is kept). */
+export function withContainerChildren(all: Widget[], ids: Set<string>): Widget[] {
+  const containerIds = new Set(all.filter(w => ids.has(w.id) && w.type === 'container').map(w => w.id));
+  return all.filter(w => ids.has(w.id) || (w.parentId !== undefined && containerIds.has(w.parentId)));
+}
+
+/**
+ * On fixed resolution screens, children are stored in canvas pixels, so when a
+ * container moves its children must move with it. For every container whose
+ * position changed between `before` and `after`, shift its children by the same
+ * amount, unless the child was itself repositioned in the same change.
+ */
+export function carryContainerChildren(before: Widget[], after: Widget[]): Widget[] {
+  const old = new Map(before.map(w => [w.id, w]));
+  const shifts = new Map<string, { dx: number; dy: number }>();
+  for (const w of after) {
+    if (w.type !== 'container') continue;
+    const o = old.get(w.id);
+    if (o && (o.x !== w.x || o.y !== w.y)) shifts.set(w.id, { dx: w.x - o.x, dy: w.y - o.y });
+  }
+  if (shifts.size === 0) return after;
+  return after.map(w => {
+    const shift = w.parentId ? shifts.get(w.parentId) : undefined;
+    const o = old.get(w.id);
+    if (!shift || !o || o.x !== w.x || o.y !== w.y) return w;
+    return { ...w, x: w.x + shift.dx, y: w.y + shift.dy };
+  });
+}
+
+/**
+ * Copies of widgets with new ids, offset so they don't sit exactly on top of the
+ * originals. A child copied along with its container goes into the new container.
+ * `steps` multiplies the offset, so pasting several times cascades the copies.
+ */
+export function cloneWidgets(source: Widget[], layoutMode: LayoutMode, steps = 1): Widget[] {
+  const idMap = new Map(source.map(w => [w.id, generateWidgetId()]));
+  return source.map(w => {
+    const parentCopied = w.parentId !== undefined && idMap.has(w.parentId);
+    let offset: number;
+    if (layoutMode === 'absolute') offset = PASTE_OFFSET;
+    // Grid screens: children are stored relative to their container, so a child
+    // copied with its container keeps its place inside it.
+    else if (parentCopied) offset = 0;
+    else offset = w.parentId ? PASTE_OFFSET : 1;
+    return {
+      ...w,
+      id: idMap.get(w.id)!,
+      parentId: parentCopied ? idMap.get(w.parentId!) : w.parentId,
+      x: w.x + offset * steps,
+      y: w.y + offset * steps,
+    };
+  });
+}
+
 let nextWidgetId = 1;
 export function generateWidgetId(): string {
   return `w_${Date.now()}_${nextWidgetId++}`;
@@ -149,6 +221,10 @@ export function useDesignMode(): DesignModeState {
   // While a drag or resize is in progress, only the first change pushes an undo
   // snapshot; the rest of the gesture folds into that one step.
   const interactionRef = useRef<{ active: boolean; pushed: boolean }>({ active: false, pushed: false });
+  // Last arrow-key nudge, so a run of presses folds into one undo step
+  const lastNudgeRef = useRef<{ key: string; at: number } | null>(null);
+  // How many times the clipboard has been pasted, so repeat pastes cascade
+  const pasteCountRef = useRef(0);
 
   // pushHistory saves a widget snapshot to the undo stack and clears the redo stack.
   // Redo is cleared because once you make a new change after undoing, the old
@@ -164,12 +240,18 @@ export function useDesignMode(): DesignModeState {
   // commitWidgets wraps EVERY widget mutation. It saves the current state to the undo
   // stack before applying the change, then marks the screen as dirty (unsaved).
   // This guarantees that every change is undoable and that the save indicator is accurate.
-  const commitWidgets = useCallback((updater: (prev: Widget[]) => Widget[], description: string) => {
+  const commitWidgets = useCallback((updater: (prev: Widget[]) => Widget[], description: string, mergeKey?: string) => {
     // Decide now (not inside the updater, which React may run later) whether this
     // change starts a new undo step.
     const interaction = interactionRef.current;
-    const startsUndoStep = !interaction.active || !interaction.pushed;
+    let startsUndoStep = !interaction.active || !interaction.pushed;
     if (interaction.active) interaction.pushed = true;
+    // Repeated changes with the same merge key in quick succession (arrow-key
+    // nudges) share one undo step.
+    const now = Date.now();
+    const last = lastNudgeRef.current;
+    if (mergeKey && last && last.key === mergeKey && now - last.at < NUDGE_MERGE_MS) startsUndoStep = false;
+    lastNudgeRef.current = mergeKey ? { key: mergeKey, at: now } : null;
     setWidgets(prev => {
       if (startsUndoStep) pushHistory(prev, description);
       const next = updater(prev);
@@ -179,7 +261,7 @@ export function useDesignMode(): DesignModeState {
   }, [pushHistory]);
 
   // Mode toggle
-  const enterEditMode = useCallback((ws: Widget[], mode: LayoutMode = 'grid') => {
+  const enterEditMode = useCallback((ws: Widget[], mode: LayoutMode = 'absolute') => {
     setWidgets(ws);
     setLayoutMode(mode);
     setEditing(true);
@@ -226,8 +308,12 @@ export function useDesignMode(): DesignModeState {
   }, [commitWidgets]);
 
   const updateWidget = useCallback((id: string, patch: Partial<Widget>) => {
-    commitWidgets(prev => prev.map(w => w.id === id ? { ...w, ...patch } : w), 'Update widget');
-  }, [commitWidgets]);
+    commitWidgets(prev => {
+      const next = prev.map(w => w.id === id ? { ...w, ...patch } : w);
+      // Typing a new X/Y for a container on a fixed resolution screen takes its children along
+      return layoutMode === 'absolute' ? carryContainerChildren(prev, next) : next;
+    }, 'Update widget');
+  }, [commitWidgets, layoutMode]);
 
   const updateWidgetProps = useCallback((id: string, props: Record<string, unknown>) => {
     commitWidgets(prev => prev.map(w =>
@@ -320,36 +406,82 @@ export function useDesignMode(): DesignModeState {
     }, 'Resize widget');
   }, [commitWidgets, lockedIds, layoutMode]);
 
+  const moveWidgets = useCallback((positions: Array<{ id: string; x: number; y: number }>) => {
+    const byId = new Map(positions.map(p => [p.id, p]));
+    commitWidgets(prev => prev.map(w => {
+      const p = byId.get(w.id);
+      if (!p || (p.x === w.x && p.y === w.y)) return w;
+      return { ...w, x: p.x, y: p.y };
+    }), 'Move widgets');
+  }, [commitWidgets]);
+
+  const setWidgetBounds = useCallback((id: string, box: Box) => {
+    if (lockedIds.has(id)) return;
+    commitWidgets(prev => prev.map(w => w.id === id
+      ? { ...w, x: Math.round(box.x), y: Math.round(box.y), w: Math.max(MIN_ABS_SIZE, Math.round(box.w)), h: Math.max(MIN_ABS_SIZE, Math.round(box.h)) }
+      : w), 'Resize widget');
+  }, [commitWidgets, lockedIds]);
+
+  const nudgeSelected = useCallback((dx: number, dy: number, bounds?: Bounds | null) => {
+    const ids = new Set([...selectedIds].filter(id => !lockedIds.has(id)));
+    if (ids.size === 0) return;
+    const mergeKey = `nudge:${[...ids].sort().join(',')}`;
+    commitWidgets(prev => {
+      if (layoutMode === 'absolute') {
+        const moving = withContainerChildren(prev, ids);
+        // Keep the selected widgets on the canvas (children ride along with their container)
+        const anchors = moving.filter(w => ids.has(w.id));
+        const d = clampDelta(anchors, dx, dy, bounds);
+        if (d.dx === 0 && d.dy === 0) return prev;
+        const movingIds = new Set(moving.map(w => w.id));
+        return prev.map(w => movingIds.has(w.id) ? { ...w, x: w.x + d.dx, y: w.y + d.dy } : w);
+      }
+      // Grid screens: top-level widgets move by whole cells, container children by pixels
+      return prev.map(w => {
+        if (!ids.has(w.id)) return w;
+        const stepX = w.parentId ? dx : Math.sign(dx);
+        const stepY = w.parentId ? dy : Math.sign(dy);
+        return { ...w, x: Math.max(0, w.x + stepX), y: Math.max(0, w.y + stepY) };
+      });
+    }, 'Nudge widgets', mergeKey);
+  }, [commitWidgets, selectedIds, lockedIds, layoutMode]);
+
   // Clipboard
+  // Copy, cut, paste and duplicate take a container's children along with it.
   const copySelected = useCallback(() => {
-    setClipboard(widgets.filter(w => selectedIds.has(w.id)));
+    setClipboard(withContainerChildren(widgets, selectedIds));
+    pasteCountRef.current = 0;
   }, [widgets, selectedIds]);
 
   const cutSelected = useCallback(() => {
-    setClipboard(widgets.filter(w => selectedIds.has(w.id)));
-    commitWidgets(prev => prev.filter(w => !selectedIds.has(w.id) || lockedIds.has(w.id)), 'Cut widgets');
+    const cutIds = new Set([...selectedIds].filter(id => !lockedIds.has(id)));
+    const cut = withContainerChildren(widgets, cutIds);
+    if (cut.length === 0) return;
+    setClipboard(cut);
+    // Pasting a cut puts it back where it was
+    pasteCountRef.current = -1;
+    const removeIds = new Set(cut.map(w => w.id));
+    commitWidgets(prev => prev.filter(w => !removeIds.has(w.id)), 'Cut widgets');
     setSelectedIds(new Set());
   }, [widgets, selectedIds, commitWidgets, lockedIds]);
 
   const paste = useCallback(() => {
     if (clipboard.length === 0) return;
-    const pasted = clipboard.map(w => {
-      // Container children in grid mode use pixel offsets
-      const offset = (layoutMode === 'absolute' || (layoutMode === 'grid' && w.parentId)) ? 20 : 1;
-      return { ...w, id: generateWidgetId(), x: w.x + offset, y: w.y + offset };
-    });
+    pasteCountRef.current += 1;
+    const pasted = cloneWidgets(clipboard, layoutMode, pasteCountRef.current);
     commitWidgets(prev => [...prev, ...pasted], 'Paste widgets');
-    setSelectedIds(new Set(pasted.map(w => w.id)));
+    // Select the pasted top-level widgets (their children follow them)
+    const pastedIds = new Set(pasted.map(w => w.id));
+    setSelectedIds(new Set(pasted.filter(w => !w.parentId || !pastedIds.has(w.parentId)).map(w => w.id)));
   }, [clipboard, commitWidgets, layoutMode]);
 
   const duplicateSelected = useCallback(() => {
-    const selected = widgets.filter(w => selectedIds.has(w.id));
-    const duped = selected.map(w => {
-      const offset = (layoutMode === 'absolute' || (layoutMode === 'grid' && w.parentId)) ? 20 : 1;
-      return { ...w, id: generateWidgetId(), x: w.x + offset, y: w.y + offset };
-    });
+    const source = withContainerChildren(widgets, selectedIds);
+    if (source.length === 0) return;
+    const duped = cloneWidgets(source, layoutMode);
     commitWidgets(prev => [...prev, ...duped], 'Duplicate widgets');
-    setSelectedIds(new Set(duped.map(w => w.id)));
+    const dupedIds = new Set(duped.map(w => w.id));
+    setSelectedIds(new Set(duped.filter(w => !w.parentId || !dupedIds.has(w.parentId)).map(w => w.id)));
   }, [widgets, selectedIds, commitWidgets, layoutMode]);
 
   // Z-order: widgets render in array order — later index = visually on top.
@@ -408,7 +540,7 @@ export function useDesignMode(): DesignModeState {
       const maxX = Math.max(...selected.map(w => w.x + w.w));
       const minY = Math.min(...selected.map(w => w.y));
       const maxY = Math.max(...selected.map(w => w.y + w.h));
-      return prev.map(w => {
+      const next = prev.map(w => {
         if (!selectedIds.has(w.id) || lockedIds.has(w.id)) return w;
         switch (direction) {
           case 'left': return { ...w, x: minX };
@@ -420,31 +552,22 @@ export function useDesignMode(): DesignModeState {
           default: return w;
         }
       });
+      return layoutMode === 'absolute' ? carryContainerChildren(prev, next) : next;
     }, `Align ${direction}`);
-  }, [commitWidgets, selectedIds, lockedIds]);
+  }, [commitWidgets, selectedIds, lockedIds, layoutMode]);
 
   const distribute = useCallback((direction: 'horizontal' | 'vertical') => {
     if (selectedIds.size < 3) return;
     commitWidgets(prev => {
       const selected = prev.filter(w => selectedIds.has(w.id) && !lockedIds.has(w.id));
       if (selected.length < 3) return prev;
-      if (direction === 'horizontal') {
-        const sorted = [...selected].sort((a, b) => a.x - b.x);
-        const min = sorted[0].x;
-        const max = sorted[sorted.length - 1].x;
-        const step = (max - min) / (sorted.length - 1);
-        const updates = new Map(sorted.map((w, i) => [w.id, Math.round(min + step * i)]));
-        return prev.map(w => updates.has(w.id) ? { ...w, x: updates.get(w.id)! } : w);
-      } else {
-        const sorted = [...selected].sort((a, b) => a.y - b.y);
-        const min = sorted[0].y;
-        const max = sorted[sorted.length - 1].y;
-        const step = (max - min) / (sorted.length - 1);
-        const updates = new Map(sorted.map((w, i) => [w.id, Math.round(min + step * i)]));
-        return prev.map(w => updates.has(w.id) ? { ...w, y: updates.get(w.id)! } : w);
-      }
+      // Equal gaps between neighbours, so widgets of different sizes look evenly spaced
+      const axis = direction === 'horizontal' ? 'x' : 'y';
+      const updates = distributeEvenly(selected, axis);
+      const next = prev.map(w => updates.has(w.id) ? { ...w, [axis]: updates.get(w.id)! } : w);
+      return layoutMode === 'absolute' ? carryContainerChildren(prev, next) : next;
     }, `Distribute ${direction}`);
-  }, [commitWidgets, selectedIds, lockedIds]);
+  }, [commitWidgets, selectedIds, lockedIds, layoutMode]);
 
   // Undo: pop the most recent snapshot from undoStack, save current state to redoStack,
   // then restore the snapshot. Redo does the exact reverse.
@@ -480,7 +603,7 @@ export function useDesignMode(): DesignModeState {
   }, []);
 
   const setZoom = useCallback((z: number) => {
-    setZoomState(Math.max(0.5, Math.min(2, z)));
+    setZoomState(Math.max(0.25, Math.min(2, Math.round(z * 100) / 100)));
   }, []);
 
   // Lock
@@ -506,6 +629,7 @@ export function useDesignMode(): DesignModeState {
     enterEditMode, exitEditMode,
     select, selectMultiple, selectAll, clearSelection,
     addWidget, updateWidget, updateWidgetProps, deleteSelected, moveWidget, resizeWidget,
+    moveWidgets, setWidgetBounds, nudgeSelected,
     reparentWidget, beginInteraction, endInteraction,
     copySelected, cutSelected, paste, duplicateSelected,
     bringToFront, sendToBack, bringForward, sendBackward,
@@ -520,6 +644,7 @@ export function useDesignMode(): DesignModeState {
     enterEditMode, exitEditMode,
     select, selectMultiple, selectAll, clearSelection,
     addWidget, updateWidget, updateWidgetProps, deleteSelected, moveWidget, resizeWidget,
+    moveWidgets, setWidgetBounds, nudgeSelected,
     reparentWidget, beginInteraction, endInteraction,
     copySelected, cutSelected, paste, duplicateSelected,
     bringToFront, sendToBack, bringForward, sendBackward,
