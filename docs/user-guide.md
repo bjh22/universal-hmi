@@ -176,7 +176,7 @@ Data sources define how the HMI communicates with your PLCs and controllers — 
 3. Fill in the configuration:
    - **Name** — A descriptive label (e.g., "Packaging Line PLC").
    - **Protocol** — Choose from:
-     - **OPC-UA** — Endpoint URL (e.g., `opc.tcp://192.168.1.10:4840`), optional security policy and credentials.
+     - **OPC-UA** — PLC address (e.g., `192.168.1.10`; you don't need to type `opc.tcp://`), port (leave blank for the standard 4840), optional security policy and credentials. If the address also includes a port, the **Port** field wins.
      - **Modbus TCP** — Host IP, port (default 502), unit ID.
      - **EtherNet/IP** — Host IP, slot number.
      - **MQTT** — Broker address, port, optional credentials, topic prefix.

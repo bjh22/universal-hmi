@@ -95,6 +95,41 @@ def test_endpoint_without_a_port_uses_4840(raw, expected):
     assert _endpoint_url(raw) == expected
 
 
+@pytest.mark.parametrize("raw, port, expected", [
+    ("192.168.10.10", 4841, "opc.tcp://192.168.10.10:4841"),
+    ("192.168.10.10", "4841", "opc.tcp://192.168.10.10:4841"),
+    ("192.168.10.10", "", "opc.tcp://192.168.10.10:4840"),
+    ("192.168.10.10", None, "opc.tcp://192.168.10.10:4840"),
+    # The Port setting wins over a port written in the address
+    ("opc.tcp://192.168.10.10:4840", 4842, "opc.tcp://192.168.10.10:4842"),
+    ("plc.local/freeopcua/server", 4841, "opc.tcp://plc.local:4841/freeopcua/server"),
+])
+def test_port_setting(raw, port, expected):
+    assert _endpoint_url(raw, port) == expected
+
+
+@pytest.mark.parametrize("port", ["abc", 0, 70000])
+def test_bad_port_setting_is_refused(port):
+    with pytest.raises(ValueError):
+        _endpoint_url("192.168.10.10", port)
+
+
+async def test_host_and_port_settings_connect_there(monkeypatch):
+    import asyncua
+
+    tried = []
+
+    async def fake_connect(self, *args, **kwargs):
+        tried.append((self.server_url.scheme, self.server_url.hostname, self.server_url.port))
+        raise OSError("refused")
+
+    monkeypatch.setattr(asyncua.Client, "connect", fake_connect)
+    driver = OpcuaDriver("plc", {"endpoint": "192.168.10.10", "port": 4841, "connect_timeout": 2})
+    with pytest.raises(ConnectionError, match="192.168.10.10 port 4841"):
+        await driver.connect()
+    assert tried == [("opc.tcp", "192.168.10.10", 4841)]
+
+
 async def test_endpoint_without_a_port_connects_to_4840(monkeypatch):
     """asyncua used to get port None from such a URL, which Windows rejects (WinError 10049)."""
     import asyncua
