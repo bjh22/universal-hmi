@@ -98,30 +98,41 @@ _SERVER_LIMIT_NODES = {
 _DEFAULT_OPCUA_PORT = 4840
 
 
-def _endpoint_url(raw: Any) -> str:
-    """The endpoint as asyncua needs it: scheme present and an explicit port.
+def _endpoint_url(raw: Any, port: Any = None) -> str:
+    """The endpoint as asyncua needs it: opc.tcp:// in front and an explicit port.
 
-    asyncua passes the URL's port straight to the socket, so a URL with no port
-    ("opc.tcp://192.168.10.10") tries port 0. Windows answers that with
-    WinError 10049, which names neither the host nor the port.
+    ``raw`` is the data source's address: a bare host ("192.168.10.10") or a full
+    URL. ``port`` is the separate Port setting; when given it wins over any port
+    in the address. With neither, the port is 4840. asyncua passes the URL's port
+    straight to the socket, so a URL with no port would try port 0, which
+    Windows answers with WinError 10049.
     """
     from urllib.parse import urlsplit, urlunsplit
 
-    url = str(raw or "").strip() or f"opc.tcp://localhost:{_DEFAULT_OPCUA_PORT}"
+    url = str(raw or "").strip() or "localhost"
     if "://" not in url:
         url = f"opc.tcp://{url}"
     parts = urlsplit(url)
-    try:
-        port = parts.port
-    except ValueError as e:
-        raise ValueError(f"OPC UA endpoint {url!r} has an invalid port") from e
-    if port is not None or parts.scheme.lower() != "opc.tcp" or not parts.hostname:
+    if not parts.hostname:
         return url
+    if port in (None, ""):
+        try:
+            port = parts.port
+        except ValueError as e:
+            raise ValueError(f"OPC UA address {raw!r} has an invalid port") from e
+        port = port or _DEFAULT_OPCUA_PORT
+    else:
+        try:
+            port = int(port)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"OPC UA port {port!r} is not a number") from e
+        if not 0 < port < 65536:
+            raise ValueError(f"OPC UA port {port} is not between 1 and 65535")
     userinfo, _, _ = parts.netloc.rpartition("@")
     host = parts.hostname
     if ":" in host:  # IPv6 literal
         host = f"[{host}]"
-    netloc = f"{userinfo + '@' if userinfo else ''}{host}:{_DEFAULT_OPCUA_PORT}"
+    netloc = f"{userinfo + '@' if userinfo else ''}{host}:{port}"
     return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
@@ -367,7 +378,7 @@ class OpcuaDriver(ProtocolDriver):
         try:
             from asyncua import Client
 
-            url = _endpoint_url(self.config.get("endpoint"))
+            url = _endpoint_url(self.config.get("endpoint"), self.config.get("port"))
             self._client = Client(url=url)
             # Request a 30-minute session timeout from the server (milliseconds).
             # The asyncua library sends periodic keepalive requests to renew the
@@ -429,7 +440,7 @@ class OpcuaDriver(ProtocolDriver):
         if isinstance(error, (asyncio.TimeoutError, TimeoutError)) and not str(error):
             detail = "no answer before the connect timeout"
         try:
-            parts = urlsplit(_endpoint_url(self.config.get("endpoint")))
+            parts = urlsplit(_endpoint_url(self.config.get("endpoint"), self.config.get("port")))
             where = f"{parts.hostname} port {parts.port}"
         except ValueError:
             where = repr(self.config.get("endpoint"))
