@@ -4,12 +4,14 @@ save and load through the project file."""
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
+from app.api.production_settings import invalidate_production_settings_cache, load_production_settings
 from app.core.config import settings
 from app.core.security import create_access_token
 from app.models.alarm import AlarmHistory, AlarmSeverity
@@ -20,6 +22,7 @@ from app.models.job import Job, JobHistory
 from app.models.screen import Screen, ScreenTemplate
 from app.models.tag import SimulationBehavior, Tag, TagAccessMode, TagDataType, TagLabel
 from app.services.demo_project import DEMO_RESOLUTION, create_demo_resources
+from app.services.reporting_service import compute_report, compute_time_series
 from app.services.tag_engine import TagEngine, TagValue
 from app.services.trend_service import TrendService
 
@@ -239,6 +242,19 @@ class TestProjectSettings:
         for note in notes:
             assert note.start_time.replace(tzinfo=None) in critical_starts
 
+
+    async def test_week_report_counts_across_daily_counter_resets(self, demo):
+        """The demo counter resets every day, so Last 7 Days must add up each day."""
+        invalidate_production_settings_cache()
+        settings = await load_production_settings(demo.session)
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=8)
+        report = await compute_report(demo.session, settings, start, end)
+        # 7 shifts of 216 samples, each adding at least 520 parts
+        assert report["count"] >= 7 * 215 * 520
+        assert report["rate"] and report["oee"]
+        series = await compute_time_series(demo.session, settings, start, end, "day")
+        assert sum(entry["count"] for entry in series) == report["count"]
 
 # ─── Through the API: create the demo, save it, load it back ───
 
