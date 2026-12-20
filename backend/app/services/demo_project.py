@@ -495,7 +495,7 @@ TAGS: list[dict] = [
     dict(
         name="Scanner.total_reads", display_name="Barcode reads", data_type=I, access_mode=R,
         description="Shown only while the scanner option is turned on (tag visibility condition on Options.ScannerInstalled).",
-        sim=(SimulationBehavior.ACCUMULATOR, {"rate": 0.4}),
+        sim=(SimulationBehavior.ACCUMULATOR, {"rate": 2.0}),
         visibility_conditions=[{"tag": "Options.ScannerInstalled", "operator": "==", "value": True}],
     ),
     # Label printer (Zebra Printer widget reads <prefix>.status, .labels_in_queue, ...)
@@ -603,12 +603,14 @@ def _w(wid: str, wtype: str, x: int, y: int, w: int, h: int, props: dict, **extr
 
 
 def _heading(wid: str, text: str, note: str) -> list[dict]:
-    """Screen title plus a one-line note on what the screen shows."""
+    """Screen title plus a one-line note on what the screen shows. Two labels,
+    because a label without chrome hides its title when it also has text."""
     return [
-        _w(wid, "text_label", 20, 16, 1100, 72, {
-            "title": text, "text": note,
-            "titleStyle": {"fontSize": 24, "fontWeight": "bold"},
-            "valueStyle": {"fontSize": 14, "color": "#94a3b8"},
+        _w(wid, "text_label", 20, 16, 1100, 40, {
+            "title": text, "titleStyle": {"fontSize": 24, "fontWeight": "bold"},
+        }, chrome="none"),
+        _w(f"{wid}_note", "text_label", 20, 60, 1100, 28, {
+            "title": note, "titleStyle": {"fontSize": 14, "color": "#94a3b8"},
         }, chrome="none"),
     ]
 
@@ -621,7 +623,7 @@ def _overview_layout() -> list[dict]:
         _w("ov_time", "text_value", 1500, 20, 320, 68, {"title": "Time ($CURRENT_TIME)", "tag": "$CURRENT_TIME"}, chrome="compact"),
         # Row 1
         _w("ov_state", "status_indicator", 20, 104, 320, 150, {"title": "Machine State", "tag": "Machine.State", "mapping": STATE_MAPPING}),
-        _w("ov_msg", "text_value", 20, 270, 320, 90, {"title": "Status message", "tag": "Machine.StatusText"}, chrome="compact"),
+        _w("ov_msg", "text_value", 20, 270, 320, 90, {"title": "Status message", "tag": "Machine.StatusText", "valueStyle": {"fontSize": 20}}, chrome="compact"),
         _w("ov_speed", "gauge", 356, 104, 300, 256, {
             "title": "Speed", "tag": "Machine.Speed", "min": 0, "max": 200, "units": "units/min",
             "warning": 160, "critical": 180, "targetTag": "Machine.TargetSpeed", "displayMode": "radial", "decimalPlaces": 0,
@@ -637,7 +639,7 @@ def _overview_layout() -> list[dict]:
         _w("ov_oee", "oee", 1204, 104, 616, 256, {
             "title": "OEE", "availabilityTag": "OEE.Availability", "performanceTag": "OEE.Performance",
             "qualityTag": "OEE.Quality", "oeeTag": "", "decimalPlaces": 1,
-        }),
+        }, chrome="compact"),
         # Row 2
         _w("ov_good", "counter", 20, 376, 300, 140, {"title": "Good Count", "tag": "Machine.GoodCount"}),
         _w("ov_reject", "counter", 20, 532, 300, 140, {"title": "Reject Count", "tag": "Machine.RejectCount"}),
@@ -686,10 +688,10 @@ def _controls_layout() -> list[dict]:
             "description": "Supervisors, engineers and designers can change these. For an operator the inputs are greyed out (enabled roles).",
             "tagPrefix": "", "containerMode": "standard",
         }),
-        _w("ct_sp1", "parameter_input", 36, 152, 568, 120, {"title": "Target Speed", "tag": "Machine.TargetSpeed", "min": 0, "max": 200, "step": 5, "units": "units/min", "decimalPlaces": 0}, parentId="ct_sp", enabledRoles=SUPERVISOR_AND_UP),
-        _w("ct_sp2", "parameter_input", 36, 288, 568, 120, {"title": "Seal Temperature", "tag": "Machine.SealTemp", "min": 50, "max": 250, "step": 5, "units": "\u00b0C", "decimalPlaces": 0}, parentId="ct_sp", enabledRoles=SUPERVISOR_AND_UP),
-        _w("ct_sp3", "parameter_input", 36, 424, 568, 120, {"title": "Film Width", "tag": "Machine.FilmWidth", "min": 50, "max": 500, "step": 10, "units": "mm", "decimalPlaces": 0}, parentId="ct_sp", enabledRoles=SUPERVISOR_AND_UP),
-        _w("ct_sp4", "parameter_input", 36, 560, 568, 120, {"title": "Bag Length", "tag": "Machine.BagLength", "min": 100, "max": 600, "step": 10, "units": "mm", "decimalPlaces": 0}, parentId="ct_sp", enabledRoles=SUPERVISOR_AND_UP),
+        _w("ct_sp1", "parameter_input", 36, 152, 568, 120, {"title": "Target Speed", "tag": "Machine.TargetSpeed", "min": 0, "max": 200, "step": 5, "units": "units/min", "decimalPlaces": 0}, parentId="ct_sp", enabledRoles=SUPERVISOR_AND_UP, chrome="compact"),
+        _w("ct_sp2", "parameter_input", 36, 288, 568, 120, {"title": "Seal Temperature", "tag": "Machine.SealTemp", "min": 50, "max": 250, "step": 5, "units": "\u00b0C", "decimalPlaces": 0}, parentId="ct_sp", enabledRoles=SUPERVISOR_AND_UP, chrome="compact"),
+        _w("ct_sp3", "parameter_input", 36, 424, 568, 120, {"title": "Film Width", "tag": "Machine.FilmWidth", "min": 50, "max": 500, "step": 10, "units": "mm", "decimalPlaces": 0}, parentId="ct_sp", enabledRoles=SUPERVISOR_AND_UP, chrome="compact"),
+        _w("ct_sp4", "parameter_input", 36, 560, 568, 120, {"title": "Bag Length", "tag": "Machine.BagLength", "min": 100, "max": 600, "step": 10, "units": "mm", "decimalPlaces": 0}, parentId="ct_sp", enabledRoles=SUPERVISOR_AND_UP, chrome="compact"),
         # Product and buttons
         _w("ct_product", "dropdown_select", 636, 104, 548, 120, {"title": "Product", "tag": "Machine.ProductCode", "options": PRODUCT_OPTIONS}),
         _w("ct_start", "command_button", 636, 240, 266, 100, {
@@ -718,7 +720,7 @@ def _controls_layout() -> list[dict]:
             "title": "Run", "tag": "Machine.Running", "value": True, "color": "green", "variant": "filled",
             "shape": "circle", "icon": "Power", "iconPosition": "left",
         }, chrome="none"),
-        _w("ct_jog", "toggle", 768, 588, 200, 116, {"title": "Jog Mode", "tag": "Machine.JogEnable"}),
+        _w("ct_jog", "toggle", 768, 588, 200, 116, {"title": "Jog Mode", "tag": "Machine.JogEnable"}, chrome="compact"),
         _w("ct_lamp", "light_indicator", 984, 588, 200, 116, {
             "title": "Stack Light Test (tap)", "tag": "Machine.StackLightTest", "writeTag": "Machine.StackLightTest",
             "onColor": "#facc15", "offColor": "#6b7280", "size": "large",
@@ -759,7 +761,7 @@ def _stations_layout() -> list[dict]:
         }),
         _w("st_s1", "gauge", 36, 152, 270, 160, {"title": "Front Jaw", "tag": ".FrontJawTemp", "min": 0, "max": 250, "units": "\u00b0C", "warning": 170, "critical": 190, "displayMode": "numeric", "decimalPlaces": 1}, parentId="st_sealer"),
         _w("st_s2", "gauge", 322, 152, 270, 160, {"title": "Rear Jaw", "tag": ".RearJawTemp", "min": 0, "max": 250, "units": "\u00b0C", "warning": 170, "critical": 190, "displayMode": "numeric", "decimalPlaces": 1}, parentId="st_sealer"),
-        _w("st_s3", "parameter_input", 608, 152, 276, 160, {"title": "Dwell Time", "tag": ".DwellTime", "min": 100, "max": 1000, "step": 10, "units": "ms", "decimalPlaces": 0}, parentId="st_sealer"),
+        _w("st_s3", "parameter_input", 608, 152, 276, 160, {"title": "Dwell Time", "tag": ".DwellTime", "min": 100, "max": 1000, "step": 10, "units": "ms", "decimalPlaces": 0}, parentId="st_sealer", chrome="compact"),
         _w("st_s4", "counter", 36, 328, 270, 180, {"title": "Jaw Cycles", "tag": ".CycleCount"}, parentId="st_sealer"),
         _w("st_s5", "light_indicator", 322, 328, 270, 180, {"title": "Jaws Closed", "tag": ".JawsClosed", "onColor": "#3b82f6", "offColor": "#6b7280", "size": "large"}, parentId="st_sealer"),
         _w("st_s6", "text_value", 608, 328, 276, 180, {"title": "Seal Temp (absolute tag)", "tag": "Machine.Temperature", "units": "\u00b0C", "format": "decimal:1"}, parentId="st_sealer"),
@@ -852,7 +854,7 @@ def _display_layout() -> list[dict]:
             "description": "This whole container is hidden for operators and supervisors.",
             "tagPrefix": "", "containerMode": "standard",
         }, visibleRoles=ENGINEER_AND_UP),
-        _w("d_eng1", "parameter_input", 36, 590, 568, 120, {"title": "Maximum Speed", "tag": "Options.MaxSpeed", "min": 50, "max": 200, "step": 5, "units": "units/min", "decimalPlaces": 0}, parentId="d_eng"),
+        _w("d_eng1", "parameter_input", 36, 590, 568, 120, {"title": "Maximum Speed", "tag": "Options.MaxSpeed", "min": 50, "max": 200, "step": 5, "units": "units/min", "decimalPlaces": 0}, parentId="d_eng", chrome="compact"),
         _w("d_eng2", "text_value", 36, 726, 568, 120, {"title": "Machine Serial (internal tag)", "tag": "Options.MachineSerial"}, parentId="d_eng"),
         # Visible by tag, enabled by role
         _w("d_vis", "text_value", 636, 542, 400, 150, {"title": "Visible only while running (visible tag)", "tag": "Machine.Speed", "units": "units/min", "format": "decimal:0"}, visibleTag="Machine.Running"),
@@ -895,7 +897,7 @@ CONVEYOR_TEMPLATE_LAYOUT = [
     _w("cf_run", "light_indicator", 0, 0, 270, 64, {"title": "Running", "tag": ".Running", "onColor": "#22c55e", "offColor": "#6b7280", "size": "small"}, chrome="compact"),
     _w("cf_fault", "light_indicator", 286, 0, 270, 64, {"title": "Jam", "tag": ".Fault", "onColor": "#ef4444", "offColor": "#6b7280", "size": "small"}, chrome="compact"),
     _w("cf_speed", "gauge", 0, 80, 556, 150, {"title": "Belt Speed", "tag": ".Speed", "targetTag": ".SpeedSetpoint", "min": 0, "max": 30, "units": "m/min", "displayMode": "bar", "decimalPlaces": 1}),
-    _w("cf_sp", "parameter_input", 0, 246, 556, 120, {"title": "Speed Setpoint", "tag": ".SpeedSetpoint", "min": 0, "max": 30, "step": 0.5, "units": "m/min", "decimalPlaces": 1}),
+    _w("cf_sp", "parameter_input", 0, 246, 556, 120, {"title": "Speed Setpoint", "tag": ".SpeedSetpoint", "min": 0, "max": 30, "step": 0.5, "units": "m/min", "decimalPlaces": 1}, chrome="compact"),
 ]
 
 
