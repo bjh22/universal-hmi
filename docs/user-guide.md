@@ -13,6 +13,8 @@ The HMI supports two login modes:
 1. **Username / Password** — For engineers and designers. Enter your username and password, then click **Sign In**.
 2. **PIN** — For operators and supervisors. Switch to the **PIN** tab, enter your PIN on the numeric keypad, and click **Sign In with PIN**.
 
+![Login page with the PIN keypad](images/login.png)
+
 After login, the bottom of the sidebar shows your name, role, and a **Logout** button. Sessions expire after 8 hours (configurable) or 30 minutes of inactivity.
 
 ## Navigating the Application
@@ -33,6 +35,8 @@ The sidebar provides access to all pages. Pages are filtered by role — operato
 | **Support** | Support screen, system info, application logs, software update, ZPL label preview | Everyone |
 
 "Engineer" here means Engineer or Designer. If the browser loses its live connection to the server, a red **Connection Lost — Attempting to reconnect...** bar appears under the header. This could mean the backend service has stopped, a network cable was disconnected, or the server is restarting after an update. The browser reconnects by itself when the server is available again, and the bar goes away. The alarm banner at the top scrolls active alarms with color-coded severity and an "Acknowledge All" button. When no alarms are active, the top bar can show a **machine status indicator** and **Cycle Start / Reset buttons** (configured in Settings > Reporting > Top Bar Controls).
+
+![The demo project's Overview screen, with the sidebar collapsed](images/demo-overview.png)
 
 ---
 
@@ -60,6 +64,8 @@ Screens are the main way to visualize and interact with your process — similar
   - **Canvas** (center) — Your screen layout. Drag to move widgets, drag corners/edges to resize.
   - **Property Panel** (right) — Configure the selected widget's tag binding, appearance, and behavior.
   - **Toolbar** (top) — Undo/redo, save, grid controls, zoom.
+
+![Design mode: widget palette, canvas with a selected gauge, and the property panel](images/designer.png)
 
 ### Adding Widgets
 
@@ -160,6 +166,8 @@ In a command-button script, `write_tag(name, value)` writes to the PLC for a PLC
 ## Connecting to a PLC (Data Sources)
 
 Data sources define how the HMI communicates with your PLCs and controllers — similar to how you configure a communication channel in FactoryTalk Linx or a CODESYS gateway connection. Each data source represents one PLC or controller. Requires the **Engineer** or **Designer** role.
+
+![Settings > Data Sources with the demo's example sources](images/settings-datasources.png)
 
 ### Adding a Data Source
 
@@ -268,6 +276,8 @@ For Allen-Bradley SLC 500 / MicroLogix PLCs.
 - Tags without a data source or simulation are treated as **internal nonvolatile tags** — their values persist across application restarts (like retain variables in a PLC) and can be used as operator-settable flags, counters, or configuration parameters that don't need a PLC.
 - Use **bulk operations** to update, label, or delete multiple tags at once.
 
+![Settings > Tags, grouped by tag name prefix](images/settings-tags.png)
+
 ---
 
 ## Working with Alarms
@@ -279,6 +289,8 @@ For Allen-Bradley SLC 500 / MicroLogix PLCs.
 3. Filter by severity using the dropdown (Critical, Warning, Info).
 4. Search by alarm message, tag name, or display name.
 5. Sort by clicking column headers (Severity, Time, Source, Message).
+
+![Alarms page, Active tab](images/alarms.png)
 
 ### Acknowledging Alarms
 
@@ -295,6 +307,8 @@ For Allen-Bradley SLC 500 / MicroLogix PLCs.
 - Switch to the **History** tab to view past alarms.
 - History includes triggered time, acknowledged time/user, cleared time.
 - Click **Export CSV** to download alarm records for reporting.
+
+![Alarms page, History tab](images/alarms-history.png)
 
 ### Configuring Alarms on Tags
 
@@ -334,6 +348,8 @@ The dialog shows once per alarm instance. If multiple alarms trigger simultaneou
 3. Choose a time range: **1h**, **8h**, **24h**, **7d**, **30d**, or **Custom** date range.
 4. The chart updates with historical data for the selected tags.
 
+![Trends page showing a week of speed, temperature and pressure](images/trends.png)
+
 ### Saving and Loading Trend Views
 
 - Click **Save View** to save the current tag selection and time range as a named view.
@@ -352,6 +368,8 @@ The dialog shows once per alarm instance. If multiple alarms trigger simultaneou
 ## Managing Jobs and Recipes
 
 Jobs (also called recipes in some HMI systems) define sets of machine setpoints that can be downloaded to a PLC in one operation — like a recipe manager in FactoryTalk or a parameter set in a CODESYS recipe system. Requires **Supervisor** role or higher.
+
+![Jobs page with a job's setpoints and download condition](images/jobs.png)
 
 ### Creating a Job
 
@@ -388,6 +406,8 @@ Jobs (also called recipes in some HMI systems) define sets of machine setpoints 
 - Each time a job is edited and saved, a new version is created automatically.
 - View the version history to see what changed and who made the change.
 
+![A job's version history](images/jobs-history.png)
+
 ---
 
 ## Production Reports
@@ -408,6 +428,8 @@ The Reports page computes production metrics on demand from the trend history an
 4. The **Historical** tab also shows charts: OEE trend, production volume (good and reject counts), machine state over time, and a downtime Pareto by reason code.
 5. Click **Export CSV** to download the report data.
 
+![Reports page, Historical tab, for yesterday](images/reports.png)
+
 ### How the Numbers Are Worked Out
 
 - **Count** — how much the **Good Count Tag** (a running counter in the PLC) went up during the time range.
@@ -421,10 +443,12 @@ Only tags with **trending enabled** have the history these numbers need.
 
 ### Assigning Reason Codes to Downtime
 
-1. In the downtime periods table, use the edit action on a period.
+1. In the downtime periods table, click **Tag** on a period.
 2. Pick a reason code and save.
 
 The downtime Pareto chart groups downtime by these reason codes. Periods without one show as **Unassigned**.
+
+![Machine state and downtime Pareto charts, and the downtime periods table with reason codes](images/reports-downtime.png)
 
 ### Configuring Production Settings
 
@@ -435,6 +459,8 @@ The downtime Pareto chart groups downtime by these reason codes. Periods without
 5. **Reject Fault Tags** — alarm-enabled tags that mark a rejected product. Each alarm counts as one reject.
 6. **Downtime Exception Tags** — alarm-enabled fault tags whose downtime is capped at 5 minutes per occurrence.
 7. Click **Save**.
+
+![Settings > Reporting, Production Tracking section](images/settings-reporting.png)
 
 ### Configuring Top Bar Controls
 
@@ -465,6 +491,8 @@ Downtime reason codes are predefined categories that you assign to downtime peri
 
 Projects bundle your HMI configuration (screens, tags, data sources) into a portable package that can be exported, imported, and version-tracked. This is useful for backing up configurations, deploying to multiple machines, or maintaining separate configs for different production lines. Requires **Engineer** role or higher.
 
+![Projects page with the demo project selected](images/projects.png)
+
 ### Creating a Project
 
 1. Navigate to the **Projects** page (or use **New Project...** in the header's file menu).
@@ -476,6 +504,8 @@ Projects bundle your HMI configuration (screens, tags, data sources) into a port
 5. Click **Create**.
 
 Either way, the new project starts with a copy of the open project's users, so you stay signed in.
+
+![File menu > New Project... with the Demo template selected](images/file-new-project-demo.png)
 
 ### The Demo Project
 
@@ -490,6 +520,14 @@ The Demo template builds a packaging line that doubles as a tour of the HMI. Eve
 | **Display Options** | All five gauge styles, widget chrome (full, compact, none), text styles, info button on and off, visibility by role and by tag, enabling by role |
 | **Grid Layout** | The same kinds of widgets on the 12-column responsive grid |
 
+| Overview | Controls | Stations |
+|:--------:|:--------:|:--------:|
+| ![Overview](images/demo-overview.png) | ![Controls](images/demo-controls.png) | ![Stations](images/demo-stations.png) |
+
+| Quality & Labels | Display Options | Grid Layout |
+|:----------------:|:---------------:|:-----------:|
+| ![Quality & Labels](images/demo-quality-labels.png) | ![Display Options](images/demo-display-options.png) | ![Grid Layout](images/demo-grid-layout.png) |
+
 The rest of the project fills the other pages:
 
 - **Jobs** — three jobs with the **Job Setpoint** tags. *Medium bag* can only be downloaded while the machine is stopped and has two older versions in its history; *Large bag* also needs the guard door closed.
@@ -501,6 +539,8 @@ The rest of the project fills the other pages:
 - **Data Sources** — disabled example OPC UA, Modbus TCP, EtherNet/IP and MQTT sources to copy settings from.
 
 Setpoints you change on the demo screens stay put until you change them again or download a job. Sign in as **operator** (PIN 0000) or **supervisor** (PIN 1234) to see how the role settings change the screens.
+
+![The Controls screen signed in as operator: the setpoints and the script button are greyed out](images/operator-controls.png)
 
 A new install has no seed step: on first start it makes a blank project called **New Project** with the default users (admin / admin, engineer / engineer, supervisor PIN 1234, operator PIN 0000). Change those passwords before the machine goes into production.
 
@@ -573,6 +613,8 @@ The Factory Config page provides a simplified, touch-friendly interface for view
 2. Parameters are displayed grouped by their tag labels (categories), with collapsible sections.
 3. Each parameter shows its display name, current value, and engineering units.
 
+![Factory Config page](images/factory-config.png)
+
 ### Editing Parameters
 
 1. Click **Edit** in the header bar (requires Engineer role or higher).
@@ -591,6 +633,8 @@ The Factory Config page provides a simplified, touch-friendly interface for view
 ## Service Page
 
 The Service page provides manual I/O monitoring and equipment actuation for commissioning and maintenance. Requires **Engineer** or **Designer** role.
+
+![Service page with station groups and the I/O monitor open](images/service.png)
 
 ### I/O Monitor
 
@@ -641,7 +685,9 @@ The **System Info** tab shows details that help with remote support: the hostnam
 2. Enter ZPL code in the text editor or upload a `.zpl` file (drag-and-drop supported).
 3. Select a **DPI** (152, 203, 300, or 600) to match your target printer.
 4. The label is rendered as a PNG image in the preview pane using the backend's offline renderer (Pillow-based, no internet required).
-5. Click **Download** to save the rendered image.
+5. Click **Download PNG** to save the rendered image.
+
+![ZPL Preview rendering the demo's shipping label](images/support-zpl-preview.png)
 
 The renderer supports text (`^FD`, `^A`, `^FB`), barcodes (Code 128, Code 39), QR codes (`^BQ`), graphics (`^GB`, `^GC`, `^GD`, `^GF`), rotation (`^FW`), reverse fields (`^FR`, `^LR`), hex escapes (`^FH`), and compressed graphic fields (`:Z64:`, `:B64:`).
 
@@ -732,6 +778,8 @@ Users belong to the open project and are saved in its `.hmi.json` file with thei
 - Click a user's trash icon to delete the account permanently. You can't delete yourself.
 - Editing an existing user (display name, password, role or active flag) isn't available in the Settings page yet; it can be done through the API (`PUT /api/users/{id}`).
 
+![Settings > Users with the default users](images/settings-users.png)
+
 ---
 
 ## Audit Trail
@@ -743,3 +791,5 @@ All configuration changes are logged with timestamps, usernames, actions, and so
 3. Filter by **action type** using the dropdown.
 4. **Search** by keyword across all audit fields.
 5. Click **Export CSV** to download the full audit log.
+
+![Settings > Audit Trail](images/settings-audit.png)

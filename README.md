@@ -6,29 +6,35 @@ This HMI runs in a web browser — think of it like a Rockwell FactoryTalk or CO
 
 ## Screenshots
 
-| Login | Dashboard (Live Data) | Control Panel |
-|:-----:|:---------------------:|:-------------:|
-| ![Login](screenshots/07-login.png) | ![Dashboard Live](screenshots/09-dashboard-live.png) | ![Controls](screenshots/08-controls.png) |
+These come from the **Demo** project (File > New Project... > Demo), a packaging line on simulated tags that tours most features. See [The Demo Project](docs/user-guide.md#the-demo-project) in the User Guide.
 
-| Alarms | Trends | Jobs |
-|:------:|:------:|:----:|
-| ![Alarms](screenshots/02-alarms.png) | ![Trends](screenshots/03-trends.png) | ![Jobs](screenshots/04-jobs.png) |
+| Overview | Controls | Stations |
+|:--------:|:--------:|:--------:|
+| ![Overview](docs/images/demo-overview.png) | ![Controls](docs/images/demo-controls.png) | ![Stations](docs/images/demo-stations.png) |
 
-| Reports | Projects | Service |
-|:-------:|:--------:|:-------:|
-| ![Reports](screenshots/05-reports.png) | ![Projects](screenshots/10-projects.png) | ![Service](screenshots/17-service.png) |
+| Quality & Labels | Display Options | Grid Layout |
+|:----------------:|:---------------:|:-----------:|
+| ![Quality & Labels](docs/images/demo-quality-labels.png) | ![Display Options](docs/images/demo-display-options.png) | ![Grid Layout](docs/images/demo-grid-layout.png) |
 
-| Settings — Tags | Settings — Users | Settings — Audit Trail |
-|:---------------:|:----------------:|:----------------------:|
-| ![Settings Tags](screenshots/06-settings-tags.png) | ![Settings Users](screenshots/12-settings-users.png) | ![Audit Trail](screenshots/11-settings-audit.png) |
+| Screen Designer | Alarms | Trends |
+|:---------------:|:------:|:------:|
+| ![Screen Designer](docs/images/designer.png) | ![Alarms](docs/images/alarms.png) | ![Trends](docs/images/trends.png) |
 
-| Settings — Data Sources | Settings — Integrations | Settings — System |
-|:-----------------------:|:-----------------------:|:-----------------:|
-| ![Data Sources](screenshots/13-settings-datasources.png) | ![Integrations](screenshots/14-settings-integrations.png) | ![System](screenshots/15-settings-system.png) |
+| Jobs | Reports | Downtime and Reason Codes |
+|:----:|:-------:|:-------------------------:|
+| ![Jobs](docs/images/jobs.png) | ![Reports](docs/images/reports.png) | ![Downtime](docs/images/reports-downtime.png) |
 
-| Factory Config | Support |
-|:--------------:|:-------:|
-| ![Factory Config](screenshots/16-factory-config.png) | ![Support](screenshots/18-support.png) |
+| Settings — Tags | Settings — Data Sources | Settings — Reporting |
+|:---------------:|:-----------------------:|:--------------------:|
+| ![Settings Tags](docs/images/settings-tags.png) | ![Data Sources](docs/images/settings-datasources.png) | ![Reporting](docs/images/settings-reporting.png) |
+
+| Projects | Service | Factory Config |
+|:--------:|:-------:|:--------------:|
+| ![Projects](docs/images/projects.png) | ![Service](docs/images/service.png) | ![Factory Config](docs/images/factory-config.png) |
+
+| Login | Operator View | ZPL Label Preview |
+|:-----:|:-------------:|:-----------------:|
+| ![Login](docs/images/login.png) | ![Operator View](docs/images/operator-controls.png) | ![ZPL Preview](docs/images/support-zpl-preview.png) |
 
 ## Features
 
@@ -281,8 +287,8 @@ universal-hmi/
 │   └── vite.config.ts     # Build tool configuration
 ├── docs/
 │   ├── user-guide.md     # End-user documentation
-│   └── deployment.md     # Panel PC deployment guide
-├── screenshots/           # Application screenshots
+│   ├── deployment.md     # Panel PC deployment guide
+│   └── images/           # Screenshots used by the README and guides
 ├── REQUIREMENTS.md        # Functional and non-functional requirements
 └── CLAUDE.md              # Developer reference (for AI-assisted development)
 ```
