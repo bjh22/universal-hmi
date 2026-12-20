@@ -478,7 +478,7 @@ export function ProjectsPage({ user, onProjectChanged }: Props) {
               <div className="space-y-2">
                 {([
                   { value: 'blank' as const, label: 'Blank', desc: 'Start fresh with an empty project' },
-                  { value: 'demo' as const, label: 'Demo', desc: 'Load demo packaging machine with tags, screens, and alarms' },
+                  { value: 'demo' as const, label: 'Demo', desc: 'Demo packaging line that shows most HMI features, running on simulated tags' },
                 ]).map(opt => (
                   <label
                     key={opt.value}

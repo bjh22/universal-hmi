@@ -13,7 +13,7 @@ from app.api.deps import require_role
 from app.core.database import get_db
 from app.core.routing import CommitBeforeResponseRoute
 from app.models.datasource import DataSource
-from app.models.job import Job
+from app.models.job import Job, JobHistory
 from app.models.project import Project
 from app.models.alarm import Alarm, AlarmHistory
 from app.models.screen import Screen, ScreenTemplate
@@ -784,10 +784,10 @@ async def _wipe_all_resources(session: AsyncSession):
     await session.execute(delete(tag_label_assignments))
     # Preserve system tags during wipe
     await session.execute(delete(Tag).where(Tag.is_system != True))
-    for model in [Screen, Job, TagTemplate, ScreenTemplate, TagLabel, DataSource, ReasonCode]:
+    for model in [Screen, JobHistory, Job, TagTemplate, ScreenTemplate, TagLabel, DataSource, ReasonCode]:
         await session.execute(delete(model))
-    # Clear project-level app_settings (production settings, preferences)
-    await session.execute(delete(AppSetting).where(AppSetting.key.in_(PRODUCTION_SETTINGS_KEYS)))
+    # Clear project-level app_settings (production settings incl. PLC version tag, preferences)
+    await session.execute(delete(AppSetting).where(AppSetting.key.in_(PRODUCTION_SETTINGS_KEYS + ["system.plc_version_tag"])))
     await session.execute(delete(AppSetting).where(AppSetting.key.in_(PREFERENCES_KEYS)))
     await session.flush()
 

@@ -472,10 +472,35 @@ Projects bundle your HMI configuration (screens, tags, data sources) into a port
 3. Enter a **name**, **description**, and optional **version** string.
 4. Choose a starting template:
    - **Blank** — Start fresh with an empty project.
-   - **Demo** — The demo packaging machine with tags, screens, and alarms.
+   - **Demo** — A packaging line that shows most HMI features, running on simulated tags (see below).
 5. Click **Create**.
 
 Either way, the new project starts with a copy of the open project's users, so you stay signed in.
+
+### The Demo Project
+
+The Demo template builds a packaging line that doubles as a tour of the HMI. Every tag runs on the built-in **Simulation** data source, so no PLC is needed, and each screen says which features it shows:
+
+| Screen | Shows |
+|--------|-------|
+| **Overview** (default) | Status indicator, radial/donut/vertical gauges with a target marker, counters, OEE, trend chart, alarm summary, light indicators in a container, system tags (`$ACTIVE_JOB`, `$CURRENT_TIME`) |
+| **Controls** | Parameter inputs enabled only for supervisor and up, product dropdown, buttons in every style (tag writes and scripts), circle button, toggle, a light you tap to switch, control group with every control type, Cycle Start enabled only while the guard door is closed |
+| **Stations** | Collapsible container and standard container with a tag prefix (relative `.Tag` names), carousel container with three pages, two instances of the **Conveyor Faceplate** screen template |
+| **Quality & Labels** | Cognex Viewer and Zebra Printer widgets on simulated scanner and printer tags, ZPL label preview, QR code, Auto Fill (all tags labeled **Input**) |
+| **Display Options** | All five gauge styles, widget chrome (full, compact, none), text styles, info button on and off, visibility by role and by tag, enabling by role |
+| **Grid Layout** | The same kinds of widgets on the 12-column responsive grid |
+
+The rest of the project fills the other pages:
+
+- **Jobs** — three jobs with the **Job Setpoint** tags. *Medium bag* can only be downloaded while the machine is stopped and has two older versions in its history; *Large bag* also needs the guard door closed.
+- **Alarms** — info, warning and critical alarms, including one that triggers when its tag goes false (guard door open). Each has fault help text.
+- **Trends and Reports** — a week of speed, temperature, pressure, count and running history, reject and downtime alarms, and reason codes on most downtime periods. The film roll change is a downtime exception, so only its first 5 minutes count as downtime.
+- **Top bar** — machine status, **Cycle Start** and **Reset** are set in Production Settings, and the PLC version tag shows at the bottom of the sidebar.
+- **Service** — station groups from the **Service** labels plus the Inputs and Outputs lists; the flattener heater is set to toggle mode.
+- **Factory Config** — options that hide the printer and scanner widgets when turned off (a widget visibility tag and tag visibility conditions), and two internal tags that keep their values through restarts.
+- **Data Sources** — disabled example OPC UA, Modbus TCP, EtherNet/IP and MQTT sources to copy settings from.
+
+Setpoints you change on the demo screens stay put until you change them again or download a job. Sign in as **operator** (PIN 0000) or **supervisor** (PIN 1234) to see how the role settings change the screens.
 
 A new install has no seed step: on first start it makes a blank project called **New Project** with the default users (admin / admin, engineer / engineer, supervisor PIN 1234, operator PIN 0000). Change those passwords before the machine goes into production.
 

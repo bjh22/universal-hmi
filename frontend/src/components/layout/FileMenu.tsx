@@ -253,7 +253,7 @@ export function FileMenu({ activeProjectId, activeProjectName, userRole, onProje
                         : 'border-[var(--hmi-border)] text-[var(--hmi-text-secondary)] hover:border-[var(--hmi-text-muted)]'
                     }`}
                   >
-                    Demo (sample tags)
+                    Demo (feature tour)
                   </button>
                 </div>
               </div>
