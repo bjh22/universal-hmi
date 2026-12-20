@@ -8,6 +8,7 @@ import {
   buildTagVisibilityMap,
   isTagVisible,
   parseVisibilityConditions,
+  type TagVisibilityMap,
 } from '../tagVisibility'
 import type { Tag, TagValue } from '../../types'
 
@@ -87,7 +88,7 @@ describe('isTagVisible', () => {
   })
 
   it('visible when any condition matches (OR logic)', () => {
-    const map = {
+    const map: TagVisibilityMap = {
       'A': [
         { tag: 'X', operator: '==', value: 'go' },
         { tag: 'Y', operator: '==', value: true },
@@ -98,7 +99,7 @@ describe('isTagVisible', () => {
   })
 
   it('hidden when all conditions fail', () => {
-    const map = {
+    const map: TagVisibilityMap = {
       'A': [
         { tag: 'X', operator: '==', value: 'go' },
       ],
@@ -108,18 +109,18 @@ describe('isTagVisible', () => {
   })
 
   it('missing tag values cause a condition to fail', () => {
-    const map = { 'A': [{ tag: 'X', operator: '==', value: 'go' }] }
+    const map: TagVisibilityMap = { 'A': [{ tag: 'X', operator: '==', value: 'go' }] }
     expect(isTagVisible('A', map, {})).toBe(false)
   })
 
   it('supports numeric comparison operators', () => {
-    const map = { 'A': [{ tag: 'X', operator: '>', value: 10 }] }
+    const map: TagVisibilityMap = { 'A': [{ tag: 'X', operator: '>', value: 10 }] }
     expect(isTagVisible('A', map, { X: tv('X', 15) })).toBe(true)
     expect(isTagVisible('A', map, { X: tv('X', 5) })).toBe(false)
   })
 
   it('uses loose equality for bool/number interop', () => {
-    const map = { 'A': [{ tag: 'X', operator: '==', value: 1 }] }
+    const map: TagVisibilityMap = { 'A': [{ tag: 'X', operator: '==', value: 1 }] }
     expect(isTagVisible('A', map, { X: tv('X', true) })).toBe(true)
   })
 })

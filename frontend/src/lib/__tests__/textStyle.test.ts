@@ -20,11 +20,11 @@ describe('textStyleToCSS', () => {
   it('passes fontFamily/color/fontWeight through unchanged', () => {
     expect(textStyleToCSS({
       fontFamily: 'Inter',
-      fontWeight: 700,
+      fontWeight: 'bold',
       color: '#ff0000',
     })).toEqual({
       fontFamily: 'Inter',
-      fontWeight: 700,
+      fontWeight: 'bold',
       color: '#ff0000',
     })
   })
@@ -41,13 +41,13 @@ describe('textStyleToCSS', () => {
     expect(textStyleToCSS({
       fontFamily: 'Arial',
       fontSize: 18,
-      fontWeight: 600,
+      fontWeight: 'bold',
       color: '#333',
       italic: true,
     })).toEqual({
       fontFamily: 'Arial',
       fontSize: '18px',
-      fontWeight: 600,
+      fontWeight: 'bold',
       color: '#333',
       fontStyle: 'italic',
     })

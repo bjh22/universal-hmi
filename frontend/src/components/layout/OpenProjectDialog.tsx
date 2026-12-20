@@ -88,7 +88,7 @@ export function OpenProjectDialog({ dirty, activeProjectId, onClose, onProjectCh
       // the import endpoint to create a project, then load it.
       if (dirty) {
         setUploadData({ data, filename: `${projectName}.hmi.json` });
-        setConfirmFile({ filename: `${projectName}.hmi.json`, project_name: projectName, version: data.project?.version || '', description: '', size_bytes: 0, modified_at: '' });
+        setConfirmFile({ filename: `${projectName}.hmi.json`, project_name: projectName, version: data.project?.version || '', description: '', size_bytes: 0, modified_at: '', tag_count: 0, screen_count: 0, data_source_count: 0, job_count: 0, is_active: false });
       } else {
         setOpening(true);
         // Import as a new project and load it
