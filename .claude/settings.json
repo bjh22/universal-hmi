@@ -1,9 +1,15 @@
 {
   "hooks": {
-    "PreCommit": [
+    "PreToolUse": [
       {
-        "command": "cd /Users/bhess/source/universal-hmi && ./dev.sh check && .venv/bin/python3 -m pytest backend/tests/ -x -q --timeout=30",
-        "description": "Run TypeScript type check, Vite build, ESLint, and backend tests before committing"
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/pre-commit-check.sh",
+            "timeout": 900
+          }
+        ]
       }
     ]
   }
