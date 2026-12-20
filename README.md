@@ -34,16 +34,16 @@ This HMI runs in a web browser — think of it like a Rockwell FactoryTalk or CO
 
 - **Real-time value display** — tag values update in the browser every 500 ms via WebSocket (similar to how a traditional HMI polls a PLC, but push-based)
 - **Drag-and-drop screen designer** — build screens visually with a widget palette, property panel, undo/redo, copy/paste, z-order, and grid snapping (like a Rockwell FTView or CODESYS screen editor, but in the browser)
-- **Two layout modes** — responsive grid (adapts to screen size) and pixel-perfect absolute positioning (for dedicated panel PCs with fixed resolution)
-- **Widget library** — status indicators, gauges, counters, toggles, command buttons, parameter inputs, text labels, OEE display, alarm summary, multi-value groups, dropdown selects, trend charts, ZPL label previews
+- **Two layout modes** — pixel-perfect absolute positioning (the default for new screens, for dedicated panel PCs with fixed resolution) and a responsive grid (adapts to screen size)
+- **Widget library** — status indicators, light indicators, gauges, counters, text values, toggles, buttons, parameter inputs, dropdown selects, control groups, text labels, containers, screen templates, OEE display, alarm summary, auto-fill tag lists, trend charts, QR codes, ZPL label previews, and Cognex and Zebra device panels
 - **Per-widget styling** — font family, size, weight, color, italic
 - **Conditional visibility and enable** — show/hide or enable/disable widgets based on tag values and/or user roles (e.g., show a "Start" button only when the machine is idle, or only for Engineers)
 - **Alarm management** — boolean fault triggers from the PLC, acknowledgment, filtering, sorting, and alarm history (analog thresholds are handled on the PLC side and reported as boolean fault flags)
 - **Fault help dialog** — auto-popup with images/animated GIFs and troubleshooting steps when an alarm triggers (great for training and reducing call-outs)
 - **Trend charting** — historical data with configurable time ranges, saved views, and CSV export
 - **Job/recipe management** — setpoint editing, download guards, version history, and upload-from-machine
-- **Production reporting** — tag-driven OEE, time-series analytics, downtime Pareto, managed reason codes, and automatic shift scheduling
-- **Python scripting** — attach short scripts to command buttons for multi-tag writes, conditional logic, and simple automation
+- **Production reporting** — OEE, count, rate, uptime, downtime and idle time computed from trend and alarm history for any time range, with time-series charts, downtime Pareto and reason codes on downtime periods
+- **Python scripting** — attach short scripts to command buttons for multi-tag writes, conditional logic, and simple automation (writing to a PLC tag from a script needs a signed-in user)
 - **Tag import** — bulk import from HMI CSV, CODESYS XML, and RSLogix 500 CSV with preview and conflict resolution
 - **Live OPC-UA tag browsing** — browse the PLC's address space and import tags directly (no manual address entry)
 - **Data source management** — add PLC connections with built-in connection testing
@@ -55,7 +55,7 @@ This HMI runs in a web browser — think of it like a Rockwell FactoryTalk or CO
 - **ZPL label preview** — offline Zebra label rendering without a printer
 - **Multi-protocol PLC drivers** — OPC UA, Modbus TCP, EtherNet/IP, MQTT, and simulation
 - **CSV export** on all data pages (alarms, trends, reports, audit)
-- **Screen versioning** — automatic snapshots on every save with rollback capability
+- **Screen versioning** — automatic snapshot on every save (the history can be read through the API; there is no restore button yet)
 - **Git-based project sharing** — share projects between engineers via a shared git repository with built-in commit, push, and pull from the Projects page
 - **Runs fully offline** — no internet connection or cloud service required
 
@@ -137,7 +137,7 @@ Created by `seed`:
 
 ## Dev Script Commands
 
-All platforms have the same commands — just use the script that matches your shell:
+All three scripts have the same commands, except that the `test` commands are only in `dev.sh` (on Windows, run the tests directly as shown under [Running Tests](#running-tests)):
 
 | Command | Description |
 |---------|-------------|
@@ -148,9 +148,9 @@ All platforms have the same commands — just use the script that matches your s
 | `build` | Compile the browser UI into production-ready files (checks for errors first) |
 | `lint` | Check the frontend code for common mistakes and style issues |
 | `check` | Run both `build` and `lint` together |
-| `test` | Run all automated tests (backend + frontend) |
-| `test:backend` | Run backend tests only |
-| `test:frontend` | Run frontend tests only |
+| `test` | Run all automated tests (backend + frontend). `dev.sh` only |
+| `test:backend` | Run backend tests only. `dev.sh` only |
+| `test:frontend` | Run frontend tests only. `dev.sh` only |
 | `seed` | Populate the database with default users, demo tags, and sample screens |
 | `doctor` | Verify that Python, Node.js, and other prerequisites are installed correctly |
 
@@ -162,17 +162,21 @@ dev.bat <command>        # Windows CMD
 
 ### Running Tests
 
-The project has 252 automated tests that verify the alarm state machine, OEE calculations, tag simulation, authentication, and more. Think of these like a self-check that confirms everything still works correctly after a code change.
+The project has about 630 automated tests that verify the alarm state machine, OEE calculations, tag simulation, tag writes, OPC UA reads, authentication, the screen designer, and more. Think of these like a self-check that confirms everything still works correctly after a code change.
 
 ```bash
-# Run everything
+# Run everything (Linux / macOS)
 ./dev.sh test
 
-# Backend only (172 tests)
+# Backend only (about 360 tests)
 ./dev.sh test:backend
 
-# Frontend only (80 tests)
+# Frontend only (about 270 tests)
 ./dev.sh test:frontend
+
+# Windows (CMD or PowerShell): run each half directly
+#   in the backend folder:   ..\.venv\Scripts\python -m pytest tests/
+#   in the frontend folder:  npx vitest run
 
 # Backend with a coverage report (shows which code paths are tested)
 cd backend && python -m pytest --cov=app tests/
@@ -182,7 +186,7 @@ cd backend && python -m pytest tests/unit/test_alarm_state_machine.py -v
 cd frontend && npx vitest run src/hooks/__tests__/useDesignMode.test.ts
 ```
 
-**Test dependencies:** Backend tests require `pip install -r backend/requirements-dev.txt`. Frontend test dependencies are included in the normal `install` step.
+**Test dependencies:** Backend tests need the libraries in `backend/requirements-dev.txt`, installed into the project's virtual environment (the one `install` creates): `.venv/bin/pip install -r backend/requirements-dev.txt` on Linux / macOS, or `.venv\Scripts\pip install -r backend\requirements-dev.txt` on Windows. Frontend test dependencies are included in the normal `install` step.
 
 ### Running Frontend or Backend Independently
 
@@ -222,7 +226,7 @@ The backend is configured via environment variables (prefixed with `HMI_`) or a 
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HMI_DATABASE_URL` | `sqlite+aiosqlite:///./hmi.db` | Path to the database file (stores tags, screens, alarms, trends, users) |
+| `HMI_DATABASE_URL` | `sqlite+aiosqlite:///<backend folder>/hmi.db` | Path to the database file (stores tags, screens, alarms, trends, users). Only SQLite is supported |
 | `HMI_SECRET_KEY` | `change-me-in-production` | Security key for login tokens — change this on production systems |
 | `HMI_ACCESS_TOKEN_EXPIRE_MINUTES` | `480` | How long a login session lasts before requiring re-login (480 = 8 hours) |
 | `HMI_AUTO_LOGOUT_MINUTES` | `30` | Minutes of inactivity before the browser auto-logs out the user |
@@ -231,6 +235,8 @@ The backend is configured via environment variables (prefixed with `HMI_`) or a 
 | `HMI_PORT` | `8080` | TCP port the server listens on |
 | `HMI_DEBUG` | `false` | Enable verbose logging and auto-reload on code changes (development only) |
 | `HMI_TREND_RETENTION_DAYS` | `90` | How many days of trend history to keep before automatic cleanup |
+| `HMI_AUDIT_RETENTION_DAYS` | `365` | How many days of audit trail entries to keep |
+| `HMI_ALARM_RETENTION_DAYS` | `365` | How many days of alarm history to keep |
 | `HMI_SCRIPT_TIMEOUT_SECONDS` | `5` | Maximum execution time for button scripts before they are killed |
 | `HMI_PROJECTS_DIR` | `backend/projects/` | Override the projects directory — point at a cloned git repo to share projects between engineers |
 
@@ -240,13 +246,12 @@ The backend is configured via environment variables (prefixed with `HMI_`) or a 
 ./dev.sh build           # or: dev.bat build / .\dev.ps1 build
 ```
 
-This compiles the browser UI into optimized files in `frontend/dist/`. The backend server can serve these directly — no separate web server is needed.
+This type-checks the code and compiles the browser UI into optimized files in `frontend/dist/`. The backend serves the UI from `backend/static/` when that folder exists, so no separate web server is needed. `deploy.sh` copies `frontend/dist/` there for you; to try a production build locally, copy `frontend/dist` to `backend/static` and open `http://localhost:8080`.
 
 For production deployments, make sure to:
 1. Set `HMI_SECRET_KEY` to a strong, unique value (the default is insecure).
 2. Set `HMI_DEBUG` to `false`.
-3. Consider using PostgreSQL instead of SQLite for multi-user production environments.
-4. For internet-facing installations, place behind a reverse proxy with HTTPS.
+3. For internet-facing installations, place behind a reverse proxy with HTTPS.
 
 For **panel PC deployment** (the most common use case — offline installation, auto-start on boot, compiled mode), see the [Deployment Guide](docs/deployment.md).
 

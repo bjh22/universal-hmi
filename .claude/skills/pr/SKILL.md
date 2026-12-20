@@ -17,7 +17,7 @@ Follow these steps to ship the current changes as a pull request:
 
 3. **Run checks**: Run the build and lint checks:
    ```
-   cd /Users/bhess/source/universal-hmi && ./dev.sh check
+   cd "$(git rev-parse --show-toplevel)" && ./dev.sh check
    ```
    If checks fail, fix the issues before proceeding.
 

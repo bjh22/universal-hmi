@@ -2,6 +2,8 @@
 
 This document defines the functional and non-functional requirements for the HMI system. It is written for controls engineers and project managers who need to understand what the system does and how it behaves. Web development knowledge is not required — the technology stack section below briefly explains the role of each tool.
 
+> **Status (December 2026):** these are target requirements, and the current version doesn't meet all of them yet or meets some in a different way. Examples: reports are computed from trend and alarm history for any time range instead of tracked production runs or shifts, and there is no PDF export (§3.6); the page layout and URLs differ from §7; and the installers need administrator rights and install to `/opt/hmi` or `C:\hmi` (§8 decision 10, §9). For how the current version works, see the [User Guide](docs/user-guide.md) and the [Deployment Guide](docs/deployment.md).
+
 ## 1. Project Overview
 
 A general-purpose, web-based Human-Machine Interface (HMI) for monitoring and controlling industrial machines and processes. While the examples and simulation in this document use a packaging machine scenario, the system is **application-agnostic** — it can be deployed for any industrial control context including packaging, food & beverage, material handling, water/wastewater, HVAC, building automation, discrete manufacturing, and process control.
@@ -17,9 +19,9 @@ The system is designed to run **fully offline** with no internet dependency — 
 | Layer | Technology | What it does |
 |-------|-----------|-----------|
 | Browser UI | React + TypeScript + Vite | The operator-facing interface that runs in a web browser. React builds the UI from reusable components (widgets, pages). TypeScript adds type safety. Vite is the build tool that compiles everything for production. |
-| UI Styling | Shadcn/ui + Tailwind CSS | Pre-built UI components (buttons, dialogs, tables) with a clean industrial dark theme |
+| UI Styling | Tailwind CSS | Utility-based styling with built-in light and dark themes; the buttons, dialogs and tables are the project's own components |
 | Live Data | WebSocket (via FastAPI) | Pushes tag value updates from the server to the browser in real time (500ms cycle), similar to how a traditional HMI polls a PLC |
-| Server | Python 3.11+ / FastAPI | The backend server that talks to PLCs, processes alarms, logs trends, and serves the API. FastAPI is a modern Python web framework. |
+| Server | Python 3.10+ (deployment packages bundle 3.11) / FastAPI | The backend server that talks to PLCs, processes alarms, logs trends, and serves the API. FastAPI is a modern Python web framework. |
 | OPC UA Driver | asyncua (opcua-asyncio) | Connects to OPC UA servers (CODESYS, Beckhoff, Siemens, B&R, etc.) |
 | EtherNet/IP Driver | pycomm3 | Connects to Allen-Bradley PLCs (MicroLogix, CompactLogix, ControlLogix) via EtherNet/IP (CIP) |
 | Modbus TCP Driver | pymodbus | Connects to any Modbus TCP device (generic PLCs, drives, sensors, meters) |
