@@ -57,9 +57,11 @@ async def login(body: LoginRequest, request: Request, session: AsyncSession = De
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account disabled")
 
-    # Step 3: Create a JWT containing the user's ID and role.
+    # Step 3: Create a JWT containing the username and role.
     # "sub" (subject) is the standard JWT claim for identifying who the token belongs to.
-    token = create_access_token({"sub": str(user.id), "role": user.role.value})
+    # It holds the username, not the row id: opening another project replaces
+    # the users, so ids get reused, but a username means the same person.
+    token = create_access_token({"sub": user.username, "role": user.role.value})
     # Record login event for security tracking and regulatory compliance
     await log_audit(session, AuditAction.LOGIN, user=user.username, source_ip=request.client.host)
     return TokenResponse(
@@ -80,7 +82,7 @@ async def pin_login(body: PinLoginRequest, request: Request, session: AsyncSessi
     users = result.scalars().all()
     for user in users:
         if verify_password(body.pin, user.hashed_password) and user.is_active:
-            token = create_access_token({"sub": str(user.id), "role": user.role.value})
+            token = create_access_token({"sub": user.username, "role": user.role.value})
             # Record login for audit trail (security tracking / regulatory compliance)
             await log_audit(session, AuditAction.LOGIN, user=user.username, source_ip=request.client.host)
             return TokenResponse(
@@ -105,3 +107,21 @@ async def logout(
         source_ip=request.client.host if request.client else None,
     )
     return {"success": True}
+
+
+@router.get("/me")
+async def me(current_user: User | None = Depends(get_current_user)):
+    """Return the signed-in user as the open project has them.
+
+    Users belong to the project, so after another project is opened the
+    frontend calls this to pick up a changed role. 401 if the open project
+    doesn't have this user (the frontend then signs out).
+    """
+    if current_user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    return {
+        "id": current_user.id,
+        "username": current_user.username,
+        "display_name": current_user.display_name,
+        "role": current_user.role.value,
+    }

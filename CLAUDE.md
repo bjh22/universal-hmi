@@ -35,9 +35,8 @@ backend/               Python FastAPI application
     drivers/           Protocol drivers (opcua, modbus, ethernet_ip, mqtt) + base.py + driver_manager.py
     integrations/      Plugin system for external equipment (base.py, manager.py, zebra_printer/, cognex_dataman/, ftp_hot_folder/)
     models/            SQLAlchemy 2.0 models (user, tag, alarm, screen, job, trend, audit, downtime_annotation, reason_code, datasource, integration, app_setting, machine_profile, project)
-    services/          Business logic (tag_engine, alarm_service, trend_service, reporting_service, script_engine, audit_service, zpl_renderer)
+    services/          Business logic (tag_engine, alarm_service, trend_service, reporting_service, script_engine, audit_service, zpl_renderer, demo_project, project_defaults)
     main.py            FastAPI app with lifespan, CORS, static file serving
-    seed.py            Database seeder with default users and demo tags
   run.py               Entry point (uvicorn on port 8080)
   hmi.db               SQLite database (created at runtime, not in git)
   requirements.txt
@@ -87,7 +86,7 @@ dev.bat doctor         # Windows CMD
 
 ## Commands
 
-The `dev.sh` / `dev.bat` / `dev.ps1` wrappers expose the common dev tasks (`install`, `dev`, `stop`, `build`, `lint`, `check`, `test`, `test:backend`, `test:frontend`, `seed`, `doctor`). See [README.md → Dev Script Commands](README.md#dev-script-commands) for the full matrix across platforms.
+The `dev.sh` / `dev.bat` / `dev.ps1` wrappers expose the common dev tasks (`install`, `dev`, `stop`, `build`, `lint`, `check`, `test`, `test:backend`, `test:frontend`, `doctor`). See [README.md → Dev Script Commands](README.md#dev-script-commands) for the full matrix across platforms.
 
 Most AI-relevant shortcuts:
 - `./dev.sh check` — build + lint (run before committing)
@@ -96,13 +95,17 @@ Most AI-relevant shortcuts:
 
 ## Authentication & Roles
 
-JWT tokens stored in localStorage (`hmi_token`). Two login modes: password and PIN.
+JWT tokens stored in localStorage (`hmi_token`). Two login modes: password and PIN. The token's `sub` is the username (not the row id), and `get_current_user` looks it up in the open project's users.
+
+**Users live in the project.** They are saved in the `.hmi.json` snapshot (`users`: username, display_name, role, is_active, bcrypt `hashed_password`) and replaced when another project is loaded or opened (`_restore_users` in `api/projects.py`). A file with no usable users keeps the current users. New blank/demo projects keep the current users. After a project change the frontend calls `GET /api/auth/me` to pick up the new role (401 signs out).
+
+**No seed step.** At startup `ensure_starting_project()` (`api/projects.py`) adds the default users when the users table is empty and makes a blank active "New Project" (default reason codes, saved to the projects folder) when there is no project. The demo is `create_demo_resources()` in `services/demo_project.py`, used only by the file menu's New Project... with the Demo template.
 
 **Roles (ascending privilege):** `unauthenticated` < `operator` < `supervisor` < `engineer` < `designer`
 
 Only `designer` role can edit screens. Role checks via `require_role()` dependency.
 
-**Default seed users:**
+**Default users** (first project on a new install; defined in `services/project_defaults.py`):
 | Username   | Credential | Login mode | Role       |
 |------------|------------|------------|------------|
 | admin      | admin      | password   | designer   |

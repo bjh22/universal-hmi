@@ -82,6 +82,7 @@ export default function App() {
 
   // useAuthState manages login/logout and stores the current user (role, username, etc.)
   const auth = useAuthState();
+  const { refreshUser } = auth;
 
   // Tag definitions for visibility conditions — loaded once and refreshed after Settings edits
   const [tags, setTags] = useState<Tag[]>([]);
@@ -121,6 +122,8 @@ export default function App() {
 
   const handleProjectChanged = useCallback(() => {
     setProjectVersion(v => v + 1);
+    // The opened project has its own users: pick up this user's role there
+    refreshUser();
     refreshActiveProject();
     refreshTags();
     // Load custom themes first so they're available when applyTheme runs
@@ -138,7 +141,7 @@ export default function App() {
       applyBranding(b);
     }).catch(() => {});
     api.getSystemSettings().then(s => setPlcVersionTag(s.plc_version_tag)).catch(() => {});
-  }, [refreshActiveProject, refreshTags]);
+  }, [refreshActiveProject, refreshTags, refreshUser]);
 
   // Fault help dialog auto-popup state
   const [helpAlarm, setHelpAlarm] = useState<AlarmData | null>(null);

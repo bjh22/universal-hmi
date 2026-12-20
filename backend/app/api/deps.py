@@ -34,11 +34,15 @@ async def get_current_user(
     payload = decode_access_token(credentials.credentials)
     if payload is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
-    # "sub" (subject) is the standard JWT claim containing the user's ID
-    user_id = payload.get("sub")
-    if user_id is None:
+    # "sub" (subject) is the standard JWT claim; it holds the username. Users
+    # belong to the open project, so after another project is opened the
+    # username is looked up again there: the person stays signed in only if
+    # that project has them, and gets that project's role.
+    username = payload.get("sub")
+    if not username:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
-    user = await session.get(User, int(user_id))
+    result = await session.execute(select(User).where(User.username == username))
+    user = result.scalar_one_or_none()
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     return user

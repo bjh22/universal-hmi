@@ -171,7 +171,7 @@ cmd_doctor() {
   if [ -f "$ROOT_DIR/backend/hmi.db" ]; then
     echo "[ OK ] Database exists (backend/hmi.db)"
   else
-    echo "[INFO] No database yet - run: ./dev.sh seed"
+    echo "[INFO] No database yet - it is created on first start (./dev.sh dev)"
   fi
 
   if [ -d "$ROOT_DIR/frontend/node_modules" ]; then
@@ -223,12 +223,6 @@ cmd_dev() {
   wait
 }
 
-cmd_seed() {
-  ensure_venv
-  echo "==> Seeding database..."
-  cd "$ROOT_DIR/backend" && "$PY" -m app.seed
-}
-
 cmd_test() {
   echo "==> Running all tests..."
   cmd_test_backend
@@ -277,7 +271,6 @@ Commands:
   test             Run all tests (backend + frontend)
   test:backend     Run backend tests only (pytest)
   test:frontend    Run frontend tests only (vitest)
-  seed             Seed the database with default users/tags
   doctor           Check development environment prerequisites
 
 Prerequisites: Python 3.10+, Node.js 18+
@@ -291,7 +284,6 @@ case "${1:-}" in
   check)        cmd_check ;;
   dev)          cmd_dev ;;
   stop)         cmd_stop ;;
-  seed)         cmd_seed ;;
   install)      cmd_install ;;
   doctor)       cmd_doctor ;;
   test)         cmd_test ;;

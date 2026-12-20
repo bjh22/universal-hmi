@@ -1468,6 +1468,7 @@ These are the HTTP endpoints the backend provides. The browser UI calls these to
 | POST | `/api/auth/login` | Password login — returns JWT token |
 | POST | `/api/auth/pin-login` | PIN login — returns JWT token |
 | POST | `/api/auth/logout` | Log out (recorded in the audit trail) |
+| GET | `/api/auth/me` | The signed-in user as the open project has them (401 if that project doesn't have them) |
 
 ### Tags
 
