@@ -21,6 +21,7 @@ from app.models.screen import Screen, ScreenTemplate
 from app.models.tag import SimulationBehavior, Tag, TagAccessMode, TagDataType, TagLabel
 from app.services.demo_project import DEMO_RESOLUTION, create_demo_resources
 from app.services.tag_engine import TagEngine, TagValue
+from app.services.trend_service import TrendService
 
 WIDGET_TYPES_TS = Path(__file__).resolve().parents[3] / "frontend/src/components/designer/widgetTypes.ts"
 
@@ -258,7 +259,8 @@ def services_stubbed(monkeypatch):
 
     monkeypatch.setattr(tag_engine, "reload", _noop)
     app.state.alarm_service = SimpleNamespace(load_alarm_configs=_noop, broadcast_alarms_snapshot=lambda: None)
-    app.state.trend_service = SimpleNamespace(reload_trending_tags=_noop)
+    # A real TrendService (never started), so tests can see which tags it would sample
+    app.state.trend_service = TrendService(TagEngine())
     yield
     del app.state.alarm_service
     del app.state.trend_service
@@ -290,6 +292,20 @@ class TestDemoProjectFile:
         assert resp.status_code == 200, resp.text
         second = (await test_client.get(f"/api/projects/{pid}/export", headers=ADMIN)).json()
         assert _comparable(second) == _comparable(first)
+
+    async def test_trend_logging_follows_the_new_project(self, test_client, projects_dir, services_stubbed):
+        # The trend service must see the new project's tags straight away, not
+        # only after a restart (it used to read them before the request committed).
+        from app.main import app
+
+        resp = await test_client.post("/api/projects/create-demo", json={"name": "Demo"}, headers=ADMIN)
+        assert resp.status_code == 201, resp.text
+        trending = {t["name"] for t in app.state.trend_service._trending_tags}
+        assert {"Machine.Speed", "Machine.Temperature"} <= trending
+
+        resp = await test_client.post("/api/projects/create-blank", json={"name": "Blank"}, headers=ADMIN)
+        assert resp.status_code == 201, resp.text
+        assert app.state.trend_service._trending_tags == []
 
     async def test_blank_project_after_demo_drops_demo_settings(self, test_client, db_engine, projects_dir, services_stubbed):
         from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker

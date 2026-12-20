@@ -36,7 +36,7 @@ def services_stubbed(monkeypatch):
     app.state.alarm_service = SimpleNamespace(
         load_alarm_configs=_noop, broadcast_alarms_snapshot=lambda: None,
     )
-    app.state.trend_service = SimpleNamespace(reload_trending_tags=_noop)
+    app.state.trend_service = SimpleNamespace(load_trending_tags=_noop)
     yield
     del app.state.alarm_service
     del app.state.trend_service
