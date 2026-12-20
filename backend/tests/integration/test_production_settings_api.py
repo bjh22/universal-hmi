@@ -120,7 +120,7 @@ class TestPutProductionSettings:
     async def test_engineer_can_update(self, test_client, seeded_db):
         """Engineer role is also allowed (not just designer)."""
         from app.core.security import create_access_token
-        engineer_token = create_access_token({"sub": "2", "role": "engineer"})
+        engineer_token = create_access_token({"sub": "engineer", "role": "engineer"})
 
         resp = await test_client.put(
             "/api/production/settings/",

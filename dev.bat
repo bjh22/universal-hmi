@@ -26,7 +26,6 @@ if /i "%~1"=="lint" goto lint
 if /i "%~1"=="check" goto check
 if /i "%~1"=="dev" goto dev
 if /i "%~1"=="stop" goto stop
-if /i "%~1"=="seed" goto seed
 if /i "%~1"=="install" goto install_deps
 if /i "%~1"=="install-prereqs" goto install_prereqs
 if /i "%~1"=="doctor" goto doctor
@@ -305,7 +304,7 @@ if exist "%LOCAL_TOOLS_DIR%" (
 if exist "%ROOT_DIR%backend\hmi.db" (
     echo [ OK ] Database exists ^(backend\hmi.db^)
 ) else (
-    echo [INFO] No database yet - run: dev.bat seed
+    echo [INFO] No database yet - it is created on first start ^(dev.bat dev^)
 )
 
 if exist "%ROOT_DIR%frontend\node_modules" (
@@ -391,13 +390,6 @@ start "HMI Backend" cmd /c "cd /d "%ROOT_DIR%backend" && "%PY%" run.py"
 cd /d "%ROOT_DIR%frontend" && call npm run dev
 goto end
 
-:seed
-call :ensure_venv
-if errorlevel 1 goto end
-echo ==^> Seeding database...
-cd /d "%ROOT_DIR%backend" && "%PY%" -m app.seed
-goto end
-
 :install_deps
 call :check_all
 if errorlevel 1 goto end
@@ -434,7 +426,6 @@ echo   stop             Stop any running dev servers ^(ports 8080, 5173^)
 echo   build            TypeScript check + Vite build
 echo   lint             Run ESLint on the frontend
 echo   check            Run both build and lint
-echo   seed             Seed the database with default users/tags
 echo   doctor           Check development environment prerequisites
 echo.
 echo Prerequisites: Python 3.10+, Node.js 18+

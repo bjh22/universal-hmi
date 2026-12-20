@@ -167,6 +167,8 @@ export const api = {
     }),
   logout: () =>
     request<{ success: boolean }>('/auth/logout', { method: 'POST' }),
+  // The signed-in user as the open project has them (users belong to the project)
+  me: () => request<UserData>('/auth/me'),
 
   // Tags
   getTags: (projectId?: number) =>

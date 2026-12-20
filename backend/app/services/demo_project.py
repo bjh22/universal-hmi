@@ -1,9 +1,12 @@
 """
-Seed script: Creates default users and example simulation tags for development.
-Run: python -m app.seed
+Demo project: the packaging machine example built when someone picks the Demo
+template in the file menu's New Project... dialog.
+
+There is no seed step. A new install starts with a blank project (see
+ensure_starting_project in app/api/projects.py), and the demo is only created
+when someone asks for it.
 """
 
-import asyncio
 import json
 import random
 from datetime import datetime, timedelta, timezone
@@ -11,25 +14,21 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import async_session, init_db
-from app.core.security import hash_password
 from app.models.alarm import AlarmHistory, AlarmSeverity
 from app.models.app_setting import AppSetting
 from app.models.datasource import DataSource, ProtocolType
-from app.models.project import Project  # noqa: F401 — registers 'projects' table for FK resolution
 from app.models.screen import Screen
 from app.models.tag import SimulationBehavior, Tag, TagAccessMode, TagDataType, TagLabel
 from app.models.trend import TrendData
-from app.models.reason_code import ReasonCode
-from app.models.user import User, UserRole
 
 
 async def create_demo_resources(session: AsyncSession):
-    """Create demo packaging machine resources (data source, tags, labels, screens).
+    """Create the demo packaging machine resources (data source, tags, labels,
+    screens, production settings and a week of sample history).
 
-    This is a standalone function so it can be called from both the seed script
-    and the project create-demo API endpoint.  It does NOT create users and does
-    NOT commit — the caller is responsible for committing.
+    Called by the create-demo project endpoint. It does NOT create users (a new
+    project keeps the current project's users) and does NOT commit — the caller
+    is responsible for committing.
     """
 
     # Simulation data source
@@ -737,7 +736,7 @@ async def create_demo_resources(session: AsyncSession):
 
     await session.flush()
 
-    # --- Seed historical reporting data (7 days) ---
+    # --- Sample historical reporting data (7 days) ---
     # Look up tag IDs for trend data
     good_count_tag = await session.execute(
         select(Tag).where(Tag.name == "Machine.GoodCount")
@@ -760,9 +759,9 @@ async def create_demo_resources(session: AsyncSession):
     pressure_alarm_tag = pressure_alarm_tag.scalar_one()
 
     now = datetime.now(timezone.utc)
-    seed_days = 7
+    history_days = 7
 
-    for day_offset in range(seed_days, 0, -1):
+    for day_offset in range(history_days, 0, -1):
         day_start = (now - timedelta(days=day_offset)).replace(
             hour=6, minute=0, second=0, microsecond=0
         )
@@ -828,71 +827,3 @@ async def create_demo_resources(session: AsyncSession):
             ))
 
     await session.flush()
-
-
-DEFAULT_REASON_CODES = [
-    {"code": "MECHANICAL", "description": "Mechanical failure or breakdown", "category": "Equipment", "sort_order": 0},
-    {"code": "ELECTRICAL", "description": "Electrical fault or power issue", "category": "Equipment", "sort_order": 1},
-    {"code": "MATERIAL", "description": "Raw material issue (jam, empty, defective)", "category": "Material", "sort_order": 2},
-    {"code": "CHANGEOVER", "description": "Product or format changeover", "category": "Planned", "sort_order": 3},
-    {"code": "OPERATOR", "description": "Operator-related stoppage", "category": "Operator", "sort_order": 4},
-    {"code": "PLANNED_MAINTENANCE", "description": "Scheduled preventive maintenance", "category": "Planned", "sort_order": 5},
-    {"code": "QUALITY_HOLD", "description": "Quality inspection or hold", "category": "Quality", "sort_order": 6},
-    {"code": "OTHER", "description": "Other or unclassified reason", "category": "Other", "sort_order": 7},
-]
-
-
-async def seed_default_reason_codes(session: AsyncSession):
-    """Seed default reason codes if none exist.
-
-    This is a standalone function so it can be called from both the seed script
-    and the project creation API endpoints.  It does NOT commit — the caller
-    is responsible for committing.
-    """
-    existing_rc = await session.execute(select(ReasonCode).limit(1))
-    if existing_rc.scalar_one_or_none() is None:
-        for rc_data in DEFAULT_REASON_CODES:
-            session.add(ReasonCode(**rc_data))
-        await session.flush()
-
-
-async def seed():
-    await init_db()
-
-    async with async_session() as session:
-        # Default users (skip existing)
-        user_defs = [
-            ("admin", "Administrator", hash_password("admin"), UserRole.DESIGNER),
-            ("engineer", "Engineer", hash_password("engineer"), UserRole.ENGINEER),
-            ("supervisor", "Supervisor", hash_password("1234"), UserRole.SUPERVISOR),
-            ("operator", "Operator", hash_password("0000"), UserRole.OPERATOR),
-        ]
-        for username, display_name, hashed_pw, role in user_defs:
-            existing = await session.execute(
-                select(User).where(User.username == username)
-            )
-            if existing.scalar_one_or_none() is None:
-                session.add(User(
-                    username=username,
-                    display_name=display_name,
-                    hashed_password=hashed_pw,
-                    role=role,
-                ))
-
-        # Reason codes
-        await seed_default_reason_codes(session)
-
-        # Check if demo resources already exist (skip if so)
-        result = await session.execute(
-            select(DataSource).where(DataSource.name == "Simulation")
-        )
-        if result.scalar_one_or_none() is None:
-            await create_demo_resources(session)
-
-        await session.commit()
-        print("Seed data created successfully!")
-        print("Default users: admin/admin, engineer/engineer, supervisor/1234, operator/0000")
-
-
-if __name__ == "__main__":
-    asyncio.run(seed())

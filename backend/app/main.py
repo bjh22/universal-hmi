@@ -65,6 +65,9 @@ async def lifespan(app: FastAPI):
     async with async_session() as session:
         # 1.5. Ensure system tags exist in DB (before loading into engine)
         await tag_engine.ensure_system_tags(session)
+        # 1.6. A new install gets the default users and a blank active project,
+        # so it can be signed in to without a seed step
+        await projects.ensure_starting_project(session)
         await session.commit()
 
     tag_engine.set_session_factory(async_session)

@@ -125,10 +125,10 @@ The Linux installer handles everything automatically:
 - Copies the application files and compiled browser UI
 - Generates a `.env` configuration file with a random security key
 - Creates a **systemd service** (`hmi.service`) so the HMI starts automatically on boot and restarts if it crashes
-- Populates the database with default users and demo tags (source packages only, see the note below)
-- Creates helper scripts (`start.sh` for manual start, and for source packages `seed.sh` to reset demo data)
+- Doesn't seed the database: on first start the server creates it with the default users (admin / admin, engineer / engineer, supervisor PIN 1234, operator PIN 0000) and a blank project called "New Project". The demo packaging machine is available as **New Project...** in the file menu with the **Demo** template
+- Creates a helper script (`start.sh`) for manual start
 
-> **Compiled packages (`--compile`):** the compiled installers copy the `hmi-server` executable and create `.env`, the service and `start.sh` / `start.bat`, but they don't seed the database and include no seed script. A fresh compiled install therefore has no default users.
+Source and compiled (`--compile`) installs start the same way, so both can be signed in to right after the first start.
 
 **After installation:**
 
@@ -138,9 +138,6 @@ sudo systemctl enable --now hmi
 
 # Or start manually
 /opt/hmi/start.sh
-
-# Re-seed the database
-/opt/hmi/seed.sh
 
 # View logs
 journalctl -u hmi -f
@@ -174,17 +171,14 @@ The Windows installer handles everything automatically:
 - Copies the application files and compiled browser UI
 - Generates a `.env` configuration file with a random security key
 - Creates a **Windows Firewall** rule to allow incoming connections on port 8080 (so other machines on the network can access the HMI)
-- Populates the database with default users and demo tags (source packages only)
-- Creates helper scripts (`start.bat` for manual start, and for source packages `seed.bat` to reset demo data)
+- Doesn't seed the database: on first start the server creates it with the default users (admin / admin, engineer / engineer, supervisor PIN 1234, operator PIN 0000) and a blank project called "New Project". The demo packaging machine is available as **New Project...** in the file menu with the **Demo** template
+- Creates a helper script (`start.bat`) for manual start
 
 **After installation:**
 
 ```cmd
 REM Start manually
 C:\hmi\start.bat
-
-REM Re-seed the database
-C:\hmi\seed.bat
 ```
 
 **Running as a Windows Service (recommended for production):**
@@ -261,7 +255,7 @@ Updates can be applied **directly from the HMI's web interface** (recommended) o
 | `.env` (configuration & secret key) | `app/` (backend source code) |
 | `data/hmi.db` (database: trends, jobs, screens, alarms, users, audit trail) | `static/` (frontend build) |
 | `media/` (uploaded fault help images) | `requirements.txt` |
-| `venv/` (updated only if new wheels bundled) | `run.py`, `start.*`, `seed.*` |
+| `venv/` (updated only if new wheels bundled) | `run.py`, `start.*` (a `seed.*` left by an older install is removed) |
 | systemd service / NSSM config | |
 
 **Compiled-mode installations** (`--compile`):
@@ -391,8 +385,7 @@ After installation, the target machine will have:
 │   ├── integrations/              # Plugin integrations (Zebra, Cognex, etc.)
 │   ├── models/                    # Database models
 │   ├── services/                  # Business logic
-│   ├── main.py                    # FastAPI entry point
-│   └── seed.py                    # Database seeder
+│   └── main.py                    # FastAPI entry point
 ├── static/                        # Built frontend (served by FastAPI)
 │   ├── assets/                    # JS, CSS bundles
 │   └── index.html                 # SPA entry point
@@ -404,7 +397,6 @@ After installation, the target machine will have:
 ├── requirements.txt               # Python dependencies list
 ├── .env                           # Environment configuration
 ├── start.sh (or start.bat)        # Manual start script
-├── seed.sh (or seed.bat)          # Database seed script
 ├── start-kiosk.sh (or .bat)       # Kiosk launcher (if --chromium was used)
 └── chromium/                      # Bundled browser (if --chromium was used)
 ```

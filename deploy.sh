@@ -1017,17 +1017,11 @@ python run.py
 START_EOF
 chmod +x "$INSTALL_DIR/start.sh"
 
-cat > "$INSTALL_DIR/seed.sh" << 'SEED_EOF'
-#!/usr/bin/env bash
-cd "$(dirname "$0")"
-source venv/bin/activate
-python -m app.seed
-SEED_EOF
-chmod +x "$INSTALL_DIR/seed.sh"
+# No seed step: the server makes the default users and a blank project on
+# first start. Remove the seed script an older install left behind.
+rm -f "$INSTALL_DIR/seed.sh"
 
 # ── Chromium for kiosk mode ──
-# NOTE: This must run BEFORE the seed step so that a seed failure
-#       (which exits the script via set -e) does not skip kiosk setup.
 ARCH=$(uname -m)
 CHROMIUM_SRC=""
 KIOSK_ENABLED=false
@@ -1265,11 +1259,6 @@ SERVICE_EOF
     fi
 fi
 
-# Seed database
-echo "==> Seeding database with defaults..."
-cd "$INSTALL_DIR"
-python -m app.seed
-
 echo
 echo "============================================"
 echo "  Installation complete!"
@@ -1430,12 +1419,9 @@ powershell -Command "$f='%INSTALL_DIR%\.env'; $c=Get-Content $f; if($c -match 'H
     echo python run.py
 ) > "%INSTALL_DIR%\start.bat"
 
-(
-    echo @echo off
-    echo cd /d "%%~dp0"
-    echo call venv\Scripts\activate.bat
-    echo python -m app.seed
-) > "%INSTALL_DIR%\seed.bat"
+:: No seed step: the server makes the default users and a blank project on
+:: first start. Remove the seed script an older install left behind.
+if exist "%INSTALL_DIR%\seed.bat" del "%INSTALL_DIR%\seed.bat"
 
 :: Register as Windows Service using sc (requires Administrator)
 echo ==^> Registering Windows service...
@@ -1468,11 +1454,6 @@ echo       nssm set HMI_Server AppEnvironmentExtra "PATH=%INSTALL_DIR%\venv\Scri
 echo       nssm start HMI_Server
 echo.
 echo     Or use Task Scheduler to run start.bat at logon.
-
-:: Seed database
-echo ==^> Seeding database with defaults...
-cd /d "%INSTALL_DIR%"
-python -m app.seed
 
 :: Install bundled Chromium (if present)
 if exist "%SCRIPT_DIR%chromium-windows\chrome-win64\" (
@@ -1528,7 +1509,6 @@ echo   Database:         %INSTALL_DIR%\data\hmi.db
 echo   Config:           %INSTALL_DIR%\.env
 echo.
 echo   Start manually:   %INSTALL_DIR%\start.bat
-echo   Seed database:    %INSTALL_DIR%\seed.bat
 if exist "%INSTALL_DIR%\chromium\chrome.exe" (
 echo   Kiosk mode:       %INSTALL_DIR%\start-kiosk.bat
 )

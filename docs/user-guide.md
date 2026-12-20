@@ -454,7 +454,7 @@ If no tags are configured, the top bar remains blank when alarm-free. Each contr
 Downtime reason codes are predefined categories that you assign to downtime periods on the Reports page. The downtime Pareto chart groups downtime by them.
 
 1. Go to **Settings** > **Reporting** tab, scroll to the **Downtime Reason Codes** section.
-2. The system comes seeded with default codes: MECHANICAL, ELECTRICAL, MATERIAL, CHANGEOVER, OPERATOR, PLANNED_MAINTENANCE, QUALITY_HOLD, OTHER.
+2. Reason codes are saved with the project. A new project starts with the default codes: MECHANICAL, ELECTRICAL, MATERIAL, CHANGEOVER, OPERATOR, PLANNED_MAINTENANCE, QUALITY_HOLD, OTHER.
 3. Click **Add Code** to create a new code with an optional category.
 4. Use a row's buttons to edit, deactivate (or activate) or delete a code.
 5. Deactivated codes are preserved for historical Pareto analysis but no longer appear in dropdown menus.
@@ -475,12 +475,16 @@ Projects bundle your HMI configuration (screens, tags, data sources) into a port
    - **Demo** — The demo packaging machine with tags, screens, and alarms.
 5. Click **Create**.
 
+Either way, the new project starts with a copy of the open project's users, so you stay signed in.
+
+A new install has no seed step: on first start it makes a blank project called **New Project** with the default users (admin / admin, engineer / engineer, supervisor PIN 1234, operator PIN 0000). Change those passwords before the machine goes into production.
+
 The Projects page lists the project files and shows the selected one's screens, tags, data sources and jobs.
 
 ### Exporting a Project
 
 1. Select the active project and click **Export** (or use **Export .hmi.json** in the header's file menu).
-2. The system packages all screens, tags, data sources, and settings into a `.hmi.json` file.
+2. The system packages all screens, tags, data sources, users, and settings into a `.hmi.json` file.
 3. Save the file for backup, transfer to another HMI instance, or version control.
 
 For a project that isn't open, **Download** saves its project file.
@@ -495,6 +499,7 @@ For a project that isn't open, **Download** saves its project file.
 ### Switching Between Projects
 
 - Select a project that isn't open and click **Open** to make it the active configuration. The current state is replaced with the project's saved state. If the open project has unsaved changes, the HMI asks whether to save them first.
+- Each project has its own users, and opening a project switches to them. If your username is in the project you open, you stay signed in with the role it gives you; otherwise you go back to the sign-in screen. A project file saved before users were part of projects keeps the current users, and they are written into the file the next time you save it.
 - On the active project, click **Save** to write the running configuration back to its project file, **Save As** to save it as a new project, or **Discard Changes** to go back to the last save.
 - **Delete** removes a project file that isn't open.
 
@@ -681,6 +686,8 @@ The Settings page is the central configuration hub, organized into tabs:
 ## Managing Users
 
 User management in the app requires the **Engineer** or **Designer** role. Go to **Settings** > **Users**. (Through the API, supervisors can also list, create and edit users.)
+
+Users belong to the open project and are saved in its `.hmi.json` file with their password hashes (one-way scrambles of the passwords, not the passwords themselves). Adding, editing or deleting a user counts as an unsaved project change, like editing a tag: **Save** the project to keep it in the file. Anyone who has the project file, or its git history, has those hashes, so use real passwords on production machines.
 
 ### Adding a User
 

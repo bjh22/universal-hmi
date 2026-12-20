@@ -96,7 +96,6 @@ dev.bat doctor         # Windows CMD
 git clone <repo-url>
 cd universal-hmi
 ./dev.sh install       # Install pip + npm dependencies
-./dev.sh seed          # Create database with demo users/tags/screens
 ./dev.sh dev           # Start backend (:8080) + frontend (:5173)
 ```
 
@@ -107,7 +106,6 @@ git clone <repo-url>
 cd universal-hmi
 dev.bat install-prereqs   :: Optional: only if you don't have admin rights and lack Python/Node.js
 dev.bat install
-dev.bat seed
 dev.bat dev
 ```
 
@@ -118,15 +116,14 @@ git clone <repo-url>
 cd universal-hmi
 .\dev.ps1 install-prereqs   # Optional: only if you don't have admin rights and lack Python/Node.js
 .\dev.ps1 install
-.\dev.ps1 seed
 .\dev.ps1 dev
 ```
 
-Then open [http://localhost:5173](http://localhost:5173) in your browser and log in with one of the default users below.
+Then open [http://localhost:5173](http://localhost:5173) in your browser and log in with one of the default users below. There is no seed step: on first start the server creates the database, the default users and a blank project called "New Project". To try the example packaging machine, use **New Project...** in the file menu with the **Demo** template.
 
 ## Default Users
 
-Created by `seed`:
+Users belong to the project and are saved in its `.hmi.json` file, so each project has its own users. The first project on a new install starts with these, and a new project starts with a copy of the open project's users:
 
 | Username | Credential | Login mode | Role |
 |----------|------------|------------|------|
@@ -151,7 +148,6 @@ All three scripts have the same commands, except that the `test` commands are on
 | `test` | Run all automated tests (backend + frontend). `dev.sh` only |
 | `test:backend` | Run backend tests only. `dev.sh` only |
 | `test:frontend` | Run frontend tests only. `dev.sh` only |
-| `seed` | Populate the database with default users, demo tags, and sample screens |
 | `doctor` | Verify that Python, Node.js, and other prerequisites are installed correctly |
 
 ```bash
@@ -202,7 +198,6 @@ npm run lint             # Check code for issues
 # Backend server only (any OS) — runs on port 8080
 cd backend
 python run.py            # Start the server (PLC comms, tag engine, API)
-python -m app.seed       # Populate database with demo data
 ```
 
 ---
@@ -267,9 +262,8 @@ universal-hmi/
 │   │   ├── drivers/       # PLC protocol drivers (OPC-UA, Modbus, EtherNet/IP, MQTT)
 │   │   ├── models/        # Database table definitions (tags, screens, alarms, users, etc.)
 │   │   ├── integrations/  # Plugin integrations (Zebra printer, Cognex DataMan, FTP hot folder)
-│   │   ├── services/      # Core logic: tag engine, alarm service, trend service, script engine
-│   │   ├── main.py        # Server startup — ties everything together
-│   │   └── seed.py        # Populates the database with demo data
+│   │   ├── services/      # Core logic: tag engine, alarm service, trend service, script engine, demo project
+│   │   └── main.py        # Server startup — ties everything together
 │   ├── requirements.txt   # List of Python libraries the backend needs
 │   └── run.py             # Entry point to start the server
 ├── frontend/                    # BROWSER UI — what operators and engineers see

@@ -28,6 +28,11 @@ from app.models.app_setting import AppSetting
 from app.models.downtime_annotation import DowntimeAnnotation
 from app.models.reason_code import ReasonCode
 from app.models.user import User, UserRole
+from app.services.demo_project import create_demo_resources
+from app.services.project_defaults import (
+    add_default_reason_codes_if_none,
+    add_default_users_if_none,
+)
 
 router = APIRouter(prefix="/api/projects", tags=["projects"], route_class=CommitBeforeResponseRoute)
 
@@ -196,6 +201,46 @@ async def _set_active_project(session: AsyncSession, project_id: int) -> None:
     )
 
 
+STARTING_PROJECT_NAME = "New Project"
+
+
+async def ensure_starting_project(session: AsyncSession) -> None:
+    """Give a new install something to sign in to. Called at startup.
+
+    There is no seed step: when the database has no users, the four default
+    users are added, and when it has no project at all, a blank project is
+    made from whatever is in the database (nothing, on a new install) with the
+    default reason codes, saved to the projects folder and made active. An
+    install that already has projects and users is left alone. Does NOT commit.
+    """
+    await add_default_users_if_none(session)
+
+    has_project = await session.scalar(select(Project.id).limit(1))
+    if has_project is not None:
+        return
+
+    # Don't overwrite a project file already in the projects folder (for
+    # example one kept from an earlier install)
+    projects_dir = _get_projects_dir()
+    name = STARTING_PROJECT_NAME
+    n = 2
+    while (projects_dir / _project_name_to_filename(name)).exists():
+        name = f"{STARTING_PROJECT_NAME} {n}"
+        n += 1
+
+    await add_default_reason_codes_if_none(session)
+    project = Project(name=name, source_filename=_project_name_to_filename(name))
+    session.add(project)
+    await session.flush()
+    snapshot_data = await _build_snapshot(session, project)
+    project.snapshot = json.dumps(snapshot_data)
+    project.snapshot_saved_at = datetime.now(timezone.utc)
+    await session.flush()
+    _save_snapshot_to_disk(project.name, snapshot_data)
+    await _set_active_project(session, project.id)
+    await session.flush()
+
+
 # ─── CRUD endpoints ───
 
 
@@ -268,6 +313,21 @@ def _diff_named_list(
     return {"added": added, "removed": removed, "modified": modified}
 
 
+def _users_for_diff(snapshot: dict) -> list[dict]:
+    """Users keyed by username, with the hash under 'password' so a change shows
+    as "password changed" rather than as two hashes."""
+    return [
+        {
+            "name": u.get("username"),
+            "display_name": u.get("display_name"),
+            "role": u.get("role"),
+            "is_active": u.get("is_active", True),
+            "password": u.get("hashed_password"),
+        }
+        for u in snapshot.get("users", [])
+    ]
+
+
 def _build_changes(current: dict, saved: dict) -> list[dict]:
     """Build a human-readable list of changes between current and saved snapshots."""
     changes: list[dict] = []
@@ -291,6 +351,15 @@ def _build_changes(current: dict, saved: dict) -> list[dict]:
         diff = _diff_named_list(cur_items, sav_items)
         if diff:
             changes.append({"section": label, **diff})
+
+    user_diff = _diff_named_list(_users_for_diff(current), _users_for_diff(saved))
+    if user_diff:
+        for item in user_diff["modified"]:
+            item["fields"] = [
+                "password changed" if f.startswith("password:") else f
+                for f in item["fields"]
+            ]
+        changes.append({"section": "Users", **user_diff})
 
     cur_branding = current.get("branding", {})
     sav_branding = saved.get("branding", {})
@@ -624,6 +693,20 @@ async def _build_snapshot(session: AsyncSession, project: Project) -> dict:
             "sort_order": rc.sort_order,
         })
 
+    # Users (with password hashes, so a project opened on another HMI keeps
+    # the same sign-ins)
+    user_result = await session.execute(select(User).order_by(User.username))
+    users = [
+        {
+            "username": u.username,
+            "display_name": u.display_name,
+            "role": u.role.value,
+            "is_active": u.is_active,
+            "hashed_password": u.hashed_password,
+        }
+        for u in user_result.scalars().all()
+    ]
+
     # Branding settings
     branding_result = await session.execute(
         select(AppSetting).where(AppSetting.key.in_(BRANDING_KEYS))
@@ -689,6 +772,7 @@ async def _build_snapshot(session: AsyncSession, project: Project) -> dict:
         "screen_templates": screen_templates,
         "jobs": jobs,
         "reason_codes": reason_codes,
+        "users": users,
     }
 
 
@@ -746,6 +830,42 @@ async def _restore_preferences(session: AsyncSession, data: dict) -> None:
     for key, val in preferences.items():
         if key in PREFERENCES_KEYS and val is not None:
             session.add(AppSetting(key=key, value=str(val)))
+
+
+async def _restore_users(session: AsyncSession, data: dict) -> None:
+    """Replace the users with the ones saved in a project file.
+
+    A file with no users (saved before users were part of projects) keeps the
+    current users, so opening it never locks anyone out; they are written into
+    the file on the next save.
+    """
+    items = data.get("users") or []
+    valid = []
+    for item in items:
+        try:
+            role = UserRole(item["role"])
+        except (KeyError, ValueError):
+            continue
+        if not item.get("username") or not item.get("hashed_password"):
+            continue
+        valid.append((item, role))
+    if not valid:
+        return
+    await session.execute(delete(User))
+    await session.flush()
+    seen: set[str] = set()
+    for item, role in valid:
+        if item["username"] in seen:
+            continue
+        seen.add(item["username"])
+        session.add(User(
+            username=item["username"],
+            display_name=item.get("display_name") or item["username"],
+            hashed_password=item["hashed_password"],
+            role=role,
+            is_active=item.get("is_active", True),
+        ))
+    await session.flush()
 
 
 @router.get("/{project_id}/export")
@@ -845,7 +965,7 @@ async def load_project(
     if job_items:
         await _import_jobs(job_items, pid, session, "overwrite", {})
 
-    # Restore reason codes from snapshot, or seed defaults
+    # Restore reason codes from snapshot, or add the defaults
     rc_items = data.get("reason_codes", [])
     if rc_items:
         for rc_data in rc_items:
@@ -857,8 +977,7 @@ async def load_project(
             ))
         await session.flush()
     else:
-        from app.seed import seed_default_reason_codes
-        await seed_default_reason_codes(session)
+        await add_default_reason_codes_if_none(session)
 
     # Restore branding settings
     branding = data.get("branding", {})
@@ -884,6 +1003,7 @@ async def load_project(
     # Restore production settings (includes plc_version_tag) and preferences
     await _restore_production_settings(session, data)
     await _restore_preferences(session, data)
+    await _restore_users(session, data)
 
     await session.flush()
 
@@ -906,7 +1026,6 @@ async def create_blank_project(
     _user: User = Depends(require_role(UserRole.ENGINEER, UserRole.DESIGNER)),
 ):
     """Create a new project and wipe all current HMI resources."""
-    from app.seed import seed_default_reason_codes
     from app.services.tag_engine import tag_engine
 
     existing = await session.execute(select(Project).where(Project.name == body.name))
@@ -922,7 +1041,7 @@ async def create_blank_project(
     await _wipe_all_resources(session)
 
     # Seed default reason codes for the new blank project
-    await seed_default_reason_codes(session)
+    await add_default_reason_codes_if_none(session)
 
     # Save snapshot (includes default reason codes)
     snapshot_data = await _build_snapshot(session, project)
@@ -954,7 +1073,6 @@ async def create_demo_project(
     _user: User = Depends(require_role(UserRole.ENGINEER, UserRole.DESIGNER)),
 ):
     """Create a new project with demo packaging machine data."""
-    from app.seed import create_demo_resources, seed_default_reason_codes
     from app.services.tag_engine import tag_engine
 
     existing = await session.execute(select(Project).where(Project.name == body.name))
@@ -969,7 +1087,7 @@ async def create_demo_project(
     # Wipe all resources, then create demo data + default reason codes
     await _wipe_all_resources(session)
     await create_demo_resources(session)
-    await seed_default_reason_codes(session)
+    await add_default_reason_codes_if_none(session)
     await session.flush()
 
     # Save snapshot of demo state
@@ -1833,6 +1951,7 @@ async def open_project_file(
     # Restore production settings (includes plc_version_tag) and preferences
     await _restore_production_settings(session, data)
     await _restore_preferences(session, data)
+    await _restore_users(session, data)
 
     await session.flush()
     await _set_active_project(session, project.id)

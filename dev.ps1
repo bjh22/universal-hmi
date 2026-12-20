@@ -1,6 +1,6 @@
 param(
     [Parameter(Position=0)]
-    [ValidateSet("build", "lint", "check", "dev", "stop", "seed", "install", "install-prereqs", "doctor")]
+    [ValidateSet("build", "lint", "check", "dev", "stop", "install", "install-prereqs", "doctor")]
     [string]$Command
 )
 
@@ -326,7 +326,7 @@ function Invoke-Doctor {
     if (Test-Path "$RootDir\backend\hmi.db") {
         Write-Host "[ OK ] Database exists (backend\hmi.db)" -ForegroundColor Green
     } else {
-        Write-Host "[INFO] No database yet - run: .\dev.ps1 seed" -ForegroundColor Cyan
+        Write-Host "[INFO] No database yet - it is created on first start (.\dev.ps1 dev)" -ForegroundColor Cyan
     }
 
     if (Test-Path "$RootDir\frontend\node_modules") {
@@ -393,13 +393,6 @@ function Invoke-Dev {
     }
 }
 
-function Invoke-Seed {
-    Ensure-Venv
-    Write-Host "==> Seeding database..." -ForegroundColor Cyan
-    Push-Location "$RootDir\backend"
-    try { & $script:VenvPy -m app.seed } finally { Pop-Location }
-}
-
 function Invoke-Install {
     Assert-All
     Ensure-Venv
@@ -431,7 +424,6 @@ switch ($Command) {
     "check"           { Invoke-Check }
     "dev"             { Invoke-Dev }
     "stop"            { Invoke-Stop }
-    "seed"            { Invoke-Seed }
     "install"         { Invoke-Install }
     "install-prereqs" { Invoke-InstallPrereqs }
     "doctor"          { Invoke-Doctor }
@@ -446,7 +438,6 @@ switch ($Command) {
         Write-Host "  build            TypeScript check + Vite build"
         Write-Host "  lint             Run ESLint on the frontend"
         Write-Host "  check            Run both build and lint"
-        Write-Host "  seed             Seed the database with default users/tags"
         Write-Host "  doctor           Check development environment prerequisites"
         Write-Host ""
         Write-Host "Prerequisites: Python 3.10+, Node.js 18+" -ForegroundColor DarkGray

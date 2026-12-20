@@ -1,8 +1,8 @@
 /**
  * Tests for useAuth hook — login, logout, and localStorage persistence.
  */
-import { describe, it, expect, beforeEach } from 'vitest'
-import { renderHook, act } from '@testing-library/react'
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
+import { renderHook, act, waitFor } from '@testing-library/react'
 import { useAuthState } from '../useAuth'
 
 describe('useAuthState', () => {
@@ -56,5 +56,36 @@ describe('useAuthState', () => {
     expect(result.current.isAuthenticated).toBe(true)
     expect(result.current.token).toBe('restored-token')
     expect(result.current.user?.username).toBe('admin')
+  })
+
+  describe('refreshUser', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('picks up the role the opened project gives this user', async () => {
+      localStorage.setItem('hmi_token', 'tok')
+      localStorage.setItem('hmi_user', JSON.stringify({ id: 1, username: 'admin', display_name: 'Admin', role: 'designer' }))
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(
+        JSON.stringify({ id: 7, username: 'admin', display_name: 'Admin', role: 'engineer' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )))
+      const { result } = renderHook(() => useAuthState())
+      act(() => { result.current.refreshUser() })
+      await waitFor(() => expect(result.current.user?.role).toBe('engineer'))
+      expect(JSON.parse(localStorage.getItem('hmi_user')!).role).toBe('engineer')
+    })
+
+    it('signs out when the opened project does not have this user', async () => {
+      localStorage.setItem('hmi_token', 'tok')
+      localStorage.setItem('hmi_user', JSON.stringify({ id: 4, username: 'operator', display_name: 'Operator', role: 'operator' }))
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(
+        JSON.stringify({ detail: 'User not found' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } },
+      )))
+      const { result } = renderHook(() => useAuthState())
+      act(() => { result.current.refreshUser() })
+      await waitFor(() => expect(result.current.isAuthenticated).toBe(false))
+    })
   })
 })

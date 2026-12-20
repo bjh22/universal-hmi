@@ -107,13 +107,13 @@ async def seeded_db(db_session):
 @pytest.fixture
 def admin_token():
     """JWT token for admin/designer user."""
-    return create_access_token({"sub": "1", "role": "designer"})
+    return create_access_token({"sub": "admin", "role": "designer"})
 
 
 @pytest.fixture
 def operator_token():
     """JWT token for operator user."""
-    return create_access_token({"sub": "4", "role": "operator"})
+    return create_access_token({"sub": "operator", "role": "operator"})
 
 
 @pytest.fixture

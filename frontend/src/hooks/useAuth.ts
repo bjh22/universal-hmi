@@ -19,6 +19,7 @@ interface AuthState {
   token: string | null;
   login: (token: string, user: UserData) => void;
   logout: () => void;
+  refreshUser: () => void;
   isAuthenticated: boolean;
 }
 
@@ -61,6 +62,17 @@ export function useAuthState(): AuthState {
     localStorage.removeItem('hmi_user');
     setToken(null);
     setUser(null);
+  }, []);
+
+  // Users belong to the open project, so after another project is opened the
+  // signed-in user may have a different role there, or not exist at all. Ask
+  // the backend again: a 401 fires hmi:auth-expired below, which signs out.
+  const refreshUser = useCallback(() => {
+    if (!localStorage.getItem('hmi_token')) return;
+    api.me().then(fresh => {
+      localStorage.setItem('hmi_user', JSON.stringify(fresh));
+      setUser(fresh);
+    }).catch(() => {});
   }, []);
 
   // Fetch the configured inactivity timeout from the backend on mount.
@@ -125,5 +137,5 @@ export function useAuthState(): AuthState {
   // The return value is this hook's public API — the data and functions that any
   // consuming component can use. `!!token` converts the token to a boolean
   // (truthy string → true, null → false) for convenient conditional checks.
-  return { user, token, login, logout, isAuthenticated: !!token };
+  return { user, token, login, logout, refreshUser, isAuthenticated: !!token };
 }
