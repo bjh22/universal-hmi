@@ -125,8 +125,10 @@ The Linux installer handles everything automatically:
 - Copies the application files and compiled browser UI
 - Generates a `.env` configuration file with a random security key
 - Creates a **systemd service** (`hmi.service`) so the HMI starts automatically on boot and restarts if it crashes
-- Populates the database with default users and demo tags
-- Creates helper scripts (`start.sh` for manual start, `seed.sh` to reset demo data)
+- Populates the database with default users and demo tags (source packages only, see the note below)
+- Creates helper scripts (`start.sh` for manual start, and for source packages `seed.sh` to reset demo data)
+
+> **Compiled packages (`--compile`):** the compiled installers copy the `hmi-server` executable and create `.env`, the service and `start.sh` / `start.bat`, but they don't seed the database and include no seed script. A fresh compiled install therefore has no default users.
 
 **After installation:**
 
@@ -149,7 +151,7 @@ sudo systemctl stop hmi
 
 ### Windows Panel PC
 
-1. Copy `dist/hmi-<timestamp>-windows.zip` to the panel PC (USB drive, network share, etc.)
+1. Copy `dist/hmi-<version>-windows.zip` to the panel PC (USB drive, network share, etc.)
 2. Extract the archive (right-click > "Extract All" or use 7-Zip)
 3. Open **Command Prompt as Administrator** in the `hmi-release` folder
 4. Run the installer:
@@ -172,8 +174,8 @@ The Windows installer handles everything automatically:
 - Copies the application files and compiled browser UI
 - Generates a `.env` configuration file with a random security key
 - Creates a **Windows Firewall** rule to allow incoming connections on port 8080 (so other machines on the network can access the HMI)
-- Populates the database with default users and demo tags
-- Creates helper scripts (`start.bat` for manual start, `seed.bat` to reset demo data)
+- Populates the database with default users and demo tags (source packages only)
+- Creates helper scripts (`start.bat` for manual start, and for source packages `seed.bat` to reset demo data)
 
 **After installation:**
 
@@ -205,7 +207,7 @@ After installation on either platform, verify that everything is working:
 
 1. **Open a browser** on the panel PC and navigate to `http://localhost:8080`
 2. **Log in** with the default credentials: username `admin`, password `admin`
-3. **Check the connection** — the "Connected" indicator in the header should show green (this means the live data link between the browser and the server is working)
+3. **Check the connection** — no red "Connection Lost" bar should show under the header (that bar means the live data link between the browser and the server is down)
 4. **Verify tag data** — navigate to the Dashboard and confirm simulated tag values are updating every 500ms
 
 To access the HMI from another machine on the network, use the panel PC's IP address instead of `localhost` (e.g., `http://192.168.1.100:8080`). Multiple browsers can connect simultaneously.
@@ -257,7 +259,7 @@ Updates can be applied **directly from the HMI's web interface** (recommended) o
 | Preserved (never overwritten) | Replaced (updated) |
 |-------------------------------|---------------------|
 | `.env` (configuration & secret key) | `app/` (backend source code) |
-| `data/hmi.db` (database: trends, jobs, screens, alarms, users, audit trail, production runs) | `static/` (frontend build) |
+| `data/hmi.db` (database: trends, jobs, screens, alarms, users, audit trail) | `static/` (frontend build) |
 | `media/` (uploaded fault help images) | `requirements.txt` |
 | `venv/` (updated only if new wheels bundled) | `run.py`, `start.*`, `seed.*` |
 | systemd service / NSSM config | |
@@ -271,13 +273,13 @@ Updates can be applied **directly from the HMI's web interface** (recommended) o
 | `media/` (uploaded images) | |
 | systemd service / NSSM config | |
 
-The SQLite database file contains all your operational data — trend history, job/recipe definitions, screen layouts, alarm history, user accounts, audit logs, and production records. It is stored in the `data/` subdirectory and is **never overwritten or deleted** during an update. Think of it like the retain memory in a PLC — it survives firmware updates.
+The SQLite database file contains all your operational data — trend history, job/recipe definitions, screen layouts, alarm history, user accounts, audit logs, and reporting settings and downtime reason codes. It is stored in the `data/` subdirectory and is **never overwritten or deleted** during an update. Think of it like the retain memory in a PLC — it survives firmware updates.
 
 > **Important:** Update packages must match the installation type — a compiled package can only be applied to a compiled installation, and a source package to a source installation. The system validates this automatically and rejects mismatched packages.
 
 ### Method 1: In-HMI Update (Recommended)
 
-The HMI includes a built-in **Software Update** feature on the Support page. Engineers and designers can apply updates directly from the running HMI — no command line, SSH, or terminal access required. Just upload the package file through the web interface.
+The HMI includes a built-in **Software Update** feature on the Support page. Supervisors, engineers and designers can apply updates directly from the running HMI — no command line, SSH, or terminal access required. The package is picked with a file browser that shows the folders and drives of the panel PC itself (for example, a USB stick plugged into it), so the file must be on that machine.
 
 1. Build a deployment package on your development machine (`./deploy.sh` or `./deploy.sh --compile`)
 2. Copy the `.tar.gz` or `.zip` file to the panel PC (USB drive, network share, or any local folder)
@@ -290,7 +292,7 @@ The HMI includes a built-in **Software Update** feature on the Support page. Eng
 
 The update is recorded in the **Audit Trail** with the filename, size, package mode (source/compiled), and what was updated.
 
-> **Note:** The Software Update tab displays current system information (version, platform, uptime, install type, install path) so you can verify what version is running. The install type shows whether the system is running in source or compiled mode.
+> **Note:** The Software Update tab displays current system information (version, platform, Python version, install type, install path, uptime) so you can verify what version is running. The install type shows whether the system is running in source or compiled mode.
 
 ### Method 2: Command-Line Update
 
@@ -346,7 +348,7 @@ After updating (via either method), verify the new version is running:
 2. Log in and confirm the application loads correctly
 3. Go to **Support** > **Software Update** to confirm the reported version
 4. Check that existing screens, trend data, jobs, and alarms are intact
-5. Verify the WebSocket "Connected" indicator is green
+5. Check that no red "Connection Lost" bar shows under the header
 
 ### Rollback
 
@@ -370,6 +372,7 @@ For production panel PC deployments, review these settings in the `.env` file at
 | `HMI_AUTO_LOGOUT_MINUTES` | `30` (default) — minutes of inactivity before the browser auto-logs out the user |
 | `HMI_WS_UPDATE_INTERVAL_MS` | `500` (twice per second) — lower for faster updates, higher to reduce CPU load on low-power devices |
 | `HMI_TREND_RETENTION_DAYS` | `90` — increase for longer history, but monitor disk usage on devices with limited storage |
+| `HMI_AUDIT_RETENTION_DAYS` / `HMI_ALARM_RETENTION_DAYS` | `365` — days of audit trail and alarm history to keep |
 | `HMI_PROJECTS_DIR` | Set to the path of a cloned git repo to share projects between engineers (e.g., `/opt/hmi-projects`). If not set, projects are stored locally in the `projects/` directory |
 | `HMI_APP_VERSION` | Auto-set during install/update — do not edit manually |
 

@@ -34,12 +34,12 @@ backend/               Python FastAPI application
     core/              Config (pydantic-settings), database (async SQLAlchemy), security (JWT)
     drivers/           Protocol drivers (opcua, modbus, ethernet_ip, mqtt) + base.py + driver_manager.py
     integrations/      Plugin system for external equipment (base.py, manager.py, zebra_printer/, cognex_dataman/, ftp_hot_folder/)
-    models/            SQLAlchemy 2.0 models (user, tag, alarm, screen, job, trend, audit, downtime_annotation, reason_code, datasource, integration)
+    models/            SQLAlchemy 2.0 models (user, tag, alarm, screen, job, trend, audit, downtime_annotation, reason_code, datasource, integration, app_setting, machine_profile, project)
     services/          Business logic (tag_engine, alarm_service, trend_service, reporting_service, script_engine, audit_service, zpl_renderer)
     main.py            FastAPI app with lifespan, CORS, static file serving
     seed.py            Database seeder with default users and demo tags
   run.py               Entry point (uvicorn on port 8080)
-  hmi.db               SQLite database
+  hmi.db               SQLite database (created at runtime, not in git)
   requirements.txt
 frontend/              React SPA (Vite + TypeScript)
   src/
@@ -47,20 +47,20 @@ frontend/              React SPA (Vite + TypeScript)
       designer/        Screen designer (DesignCanvas, PropertyPanel, WidgetPalette, EditorToolbar)
       widgets/         Runtime widgets (StatusIndicator, Gauge, Toggle, CommandButton, TrendWidget, ZplPreviewWidget, etc.)
       reports/         Report components (TimeBreakdownBar, DowntimePeriodsTable, MachineStateChart, OEETrendChart, ProductionTrendChart, DowntimePareto)
-      settings/        Settings tab components (ReasonCodesSettings, ProductionSettings)
-      layout/          AppShell (sidebar nav, header)
+      settings/        Settings tab components (TagsSettings, DataSourcesSettings, ProductionSettings, ReasonCodesSettings, UsersSettings, ThemeSettings, etc.)
+      layout/          AppShell (sidebar nav, header), FileMenu, project dialogs
     hooks/             useDesignMode, useWebSocket, useAuth
-    lib/               api.ts (fetch wrapper), textStyle.ts
-    pages/             Dashboard, Alarms, Trends, Jobs, Reports, Settings, Service, Login
+    lib/               api.ts (fetch wrapper), textStyle.ts, widgetChrome.ts, absoluteGeometry.ts, tag helpers
+    pages/             Dashboard, Alarms, Trends, Jobs, Reports, Projects, Settings, FactoryConfig, Service, Support, ZplPreview, Login
     types/index.ts     All TypeScript interfaces
   vite.config.ts       Vite config with /api and /ws proxy to backend
 ```
 
 ## Tech Stack
 
-**Backend:** FastAPI, SQLAlchemy 2.0 (async), SQLite (aiosqlite), Alembic, Pydantic v2, python-jose (JWT/HS256), passlib+bcrypt, asyncua, pycomm3, pymodbus, aiomqtt, Pillow, python-barcode, qrcode
+**Backend:** FastAPI, SQLAlchemy 2.0 (async), SQLite (aiosqlite), Pydantic v2, python-jose (JWT/HS256), passlib+bcrypt, asyncua, pycomm3, pymodbus, aiomqtt, pyftpdlib, Pillow, python-barcode, qrcode. Alembic is in `requirements.txt` but unused: schema changes are applied at startup by `init_db()` in `core/database.py`.
 
-**Frontend:** React 19, TypeScript 5.9, Vite 7, Shadcn/ui, Tailwind CSS 4, React Router 7, Recharts, Lucide icons, clsx
+**Frontend:** React 19, TypeScript 5.9, Vite 7, Tailwind CSS 4, React Router 7, Recharts, Lucide icons, qrcode
 
 ## Prerequisites
 
@@ -113,12 +113,13 @@ Only `designer` role can edit screens. Role checks via `require_role()` dependen
 ## Backend Configuration
 
 Environment variables prefixed with `HMI_` (or `.env` file):
-- `HMI_DATABASE_URL` — default: `sqlite+aiosqlite:///./hmi.db`
+- `HMI_DATABASE_URL` — default: `sqlite+aiosqlite:///<backend dir>/hmi.db` (SQLite only)
 - `HMI_SECRET_KEY` — JWT signing key
 - `HMI_ACCESS_TOKEN_EXPIRE_MINUTES` — 480 (8 hours)
 - `HMI_AUTO_LOGOUT_MINUTES` — 30 (inactivity auto-logout)
 - `HMI_WS_UPDATE_INTERVAL_MS` — 500 (tag update frequency)
 - `HMI_TREND_RETENTION_DAYS` — 90
+- `HMI_AUDIT_RETENTION_DAYS`, `HMI_ALARM_RETENTION_DAYS` — 365
 - `HMI_SCRIPT_TIMEOUT_SECONDS` — 5
 - `HMI_PROJECTS_DIR` — override projects directory (point at a cloned git repo for sharing)
 - `HMI_HOST`, `HMI_PORT`, `HMI_DEBUG`
@@ -127,11 +128,11 @@ Environment variables prefixed with `HMI_` (or `.env` file):
 
 The full endpoint catalog lives in [DEVELOPER.md → API Reference](DEVELOPER.md#api-reference), grouped by resource (Auth, Tags, Screens, Alarms, Trends, Data Sources, Jobs, Reporting, Reason Codes, Users, Service Config, Media, ZPL Preview, System Update, WebSocket). Route handlers live in `backend/app/api/` — one file per resource.
 
-**WebSocket (`/ws`) messages:** `snapshot` (initial), `tag_update` (deltas), `alarm` (state changes), `alarms_snapshot` (full list on reconnect), `keepalive` (30s).
+**WebSocket (`/ws`) messages:** `snapshot` (initial), `tag_update` (deltas), `alarm` (state changes), `alarms_snapshot` (full list on reconnect), `datasource_status` (connection states), `keepalive` (30s).
 
 ## Key Backend Services
 
-- **TagEngine** (`services/tag_engine.py`): In-memory tag store, simulation engine (sine/ramp/random/toggle/enum_cycle), 500ms update cycle, publishes to WebSocket subscribers. Internal tags (no data source, no simulation) are nonvolatile — values are persisted to the database via `persisted_value` column and restored on startup
+- **TagEngine** (`services/tag_engine.py`): In-memory tag store, simulation engine (static/ramp/sine/random/toggle/enum_cycle/accum/script), 500ms update cycle, publishes to WebSocket subscribers. Internal tags (no data source, no simulation) are nonvolatile — values are persisted to the database via `persisted_value` column and restored on startup
 - **AlarmService** (`services/alarm_service.py`): Boolean alarm evaluation — each alarm-enabled tag is compared against its `trigger_on` value (default `true`). Analog threshold alarming is handled on the PLC side and reported to the HMI as boolean fault flags. State machine with four states: `active_unacked`, `active_acked`, `inactive_unacked` (alarm clears before acknowledgment), `inactive` (cleared). History recording. Supports external callbacks (e.g., ProductionService) via `add_alarm_callback()`. Includes a `_help_cache` for fault help dialog data (image/text) broadcast via WebSocket.
 - **ReportingService** (`services/reporting_service.py`): Stateless on-demand report computation from trend data and alarm history. Computes OEE, rate, count, uptime (machine cycling), downtime (machine faulted), and idle time (neither) for arbitrary timeframes. Supports downtime exception faults with 5-minute cap — time beyond 5 minutes counts as idle. No background loops; all metrics computed at query time from existing trend_data and alarm_history tables. Production settings (tag bindings, cycling tag, exception tags, target rate, top bar controls) stored in `app_settings` table.
 - **TrendService** (`services/trend_service.py`): Time-series sampling, 90-day retention
@@ -143,7 +144,7 @@ The full endpoint catalog lives in [DEVELOPER.md → API Reference](DEVELOPER.md
 - **API client:** `lib/api.ts` — centralized fetch wrapper with JWT Bearer headers
 - **WebSocket:** `useWebSocket` hook — auto-reconnect, maintains `tagValues` and `alarms` state
 - **Screen designer:** `useDesignMode` hook — full editor state machine (widgets, selection, undo/redo with useState for reactivity, clipboard, z-order, alignment/distribute, locking, zoom 0.25x-2x, arrow-key nudge). New screens default to absolute layout; absolute-mode move/resize math lives in `lib/absoluteGeometry.ts`
-- **Widget system:** `WidgetRenderer` dispatches by `widget.type`. Types: `status_indicator`, `gauge`, `counter`, `toggle`, `command_button`, `parameter_input`, `text_label`, `text_value`, `alarm_summary`, `multi_value`, `dropdown_select`, `oee`, `trend`, `zpl_preview`
+- **Widget system:** `WidgetRenderer` dispatches by `widget.type`. Types: `status_indicator`, `gauge`, `counter`, `toggle`, `command_button`, `parameter_input`, `text_label`, `text_value`, `alarm_summary`, `multi_value` (renders but is no longer in the palette), `dropdown_select`, `oee`, `auto_fill`, `light_indicator`, `control_group`, `cognex_viewer`, `zebra_printer`, `container`, `qr_code`, `trend`, `zpl_preview`, `template_instance`
 - **Tag binding:** Widgets bind to tags by name. `TagPicker` component provides searchable dropdown
 - **Visibility/Enabled:** Widgets support `visible`, `visibleTag`, `visibleRoles`, `enabled`, `enabledTag`, `enabledRoles` for conditional runtime rendering. Conditions can be combined — tag-based and role-based conditions on the same property are AND-ed.
 - **Screen management:** Create/delete screens via modal dialog, screen tabs for navigation
@@ -153,7 +154,7 @@ The full endpoint catalog lives in [DEVELOPER.md → API Reference](DEVELOPER.md
 
 1. Create component in `frontend/src/components/widgets/NewWidget.tsx`
 2. Add case in `WidgetRenderer.tsx` switch statement
-3. Register in `WidgetPalette.tsx` `WIDGET_TYPES` array with icon, category, default size/props
+3. Register in the `WIDGET_TYPES` array in `designer/widgetTypes.ts` (re-exported by `WidgetPalette.tsx`) with icon, category, default size/props
 4. Add property panel sections in `PropertyPanel.tsx` (if type-specific props needed)
 
 ## Adding a Plugin Integration
@@ -178,7 +179,7 @@ See `DEVELOPER.md` → "Creating a Plugin Integration" for a full walkthrough wi
 - `frontend/src/components/designer/DesignCanvas.tsx` — Canvas with drag/resize, marquee selection, context menu
 - `frontend/src/components/designer/PropertyPanel.tsx` — Widget property editor with TagPicker
 - `frontend/src/components/widgets/WidgetRenderer.tsx` — Widget type dispatch
-- `frontend/src/components/designer/WidgetPalette.tsx` — `WIDGET_TYPES` registry
+- `frontend/src/components/designer/widgetTypes.ts` — `WIDGET_TYPES` registry
 - `frontend/src/pages/DashboardPage.tsx` — Runtime view + design mode toggle
 - `frontend/src/types/index.ts` — All TypeScript interfaces
 - `frontend/src/lib/api.ts` — HTTP client with all endpoints
@@ -207,15 +208,15 @@ See `DEVELOPER.md` → "Creating a Plugin Integration" for a full walkthrough wi
 - `deploy.sh` — Deployment packager (`--compile` flag for PyInstaller build)
 - `frontend/src/components/FaultHelpDialog.tsx` — Auto-popup dialog for fault troubleshooting with image/GIF
 - `backend/tests/conftest.py` — Shared test fixtures (in-memory DB, auth tokens, test client)
-- `backend/tests/unit/` — Backend unit tests (147 tests covering services + auth + ZPL)
-- `backend/tests/integration/` — Backend integration tests (25 tests covering API endpoints)
+- `backend/tests/unit/` — Backend unit tests (about 265 tests covering services, auth, OPC UA reads, tag writes, ZPL)
+- `backend/tests/integration/` — Backend integration tests (about 95 tests covering API endpoints)
 - `frontend/vitest.config.ts` — Vitest test configuration
 - `frontend/src/hooks/__tests__/` — Frontend hook tests (useDesignMode, useWebSocket, useAuth)
-- `frontend/src/components/widgets/__tests__/` — Widget tests (Gauge, StatusIndicator, WidgetRenderer)
+- `frontend/src/components/**/__tests__/`, `frontend/src/lib/__tests__/`, `frontend/src/pages/__tests__/` — Widget, designer, settings, page and helper tests (about 270 frontend tests in all)
 
 ## Database Tables
 
-users, tags, tag_templates, data_sources, alarms, alarm_history, trends, screens, screen_versions, screen_templates, jobs, downtime_annotations, reason_codes, app_settings, audit_logs, integrations
+users, tags, tag_labels, tag_label_assignments, tag_templates, data_sources, alarms, alarm_history, trend_data, trend_views, screens, screen_versions, screen_templates, jobs, job_history, downtime_annotations, reason_codes, app_settings, audit_log, integrations, projects, machine_profiles
 
 ## Keyboard Shortcuts (Design Mode)
 

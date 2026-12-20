@@ -24,8 +24,9 @@ npm run dev
 # Build for production (output goes to dist/)
 npm run build
 
-# Check code for errors without building
-npx tsc --noEmit
+# Type-check the code without building (the root tsconfig only lists project
+# references, so `tsc --noEmit` on its own checks nothing; use -b)
+npx tsc -b
 
 # Run code quality checks
 npm run lint
@@ -39,7 +40,7 @@ npx vitest run
 - **React** — UI framework that builds the interface from reusable components
 - **TypeScript** — JavaScript with type checking (catches errors before runtime, like a PLC compiler)
 - **Vite** — Build tool that compiles the code for production and provides hot-reload during development
-- **Tailwind CSS** — Utility-based styling system (dark industrial theme)
+- **Tailwind CSS** — Utility-based styling system (built-in light and dark themes, chosen under Settings > Preferences)
 - **Recharts** — Charting library used for trends, OEE, and production reports
 
 ## How it connects to the backend

@@ -11,7 +11,7 @@ This guide covers common tasks you'll encounter when extending the HMI applicati
 - [Adding a Page to the Sidebar](#adding-a-page-to-the-sidebar)
 - [Creating a New Widget](#creating-a-new-widget)
 - [Adding a Backend API Endpoint](#adding-a-backend-api-endpoint)
-- [Adding a Database Model](#adding-a-database-model)
+- [Adding a Database Table](#adding-a-database-table)
 - [Creating a Plugin Integration](#creating-a-plugin-integration)
 - [Production & Reporting System](#production--reporting-system)
 - [Internal Nonvolatile Tags](#internal-nonvolatile-tags)
@@ -59,21 +59,20 @@ export function DiagnosticsPage({ tagValues, alarms, userRole }: Props) {
 
 ### Step 2: Register the page route in App.tsx
 
-In `frontend/src/App.tsx`, add two lines — one to import your page (near line 24) and one to define its URL path (near line 140):
+In `frontend/src/App.tsx`, add two lines — one to import your page (with the other lazy imports, around line 29) and one to define its URL path (inside the inner `<Routes>` block, around line 260):
 
 ```tsx
-// Add with the other lazy imports (around line 24)
+// Add with the other lazy imports (around line 29)
 // "lazy" means the page's code is only loaded when the user navigates to it
 const DiagnosticsPage = lazy(() =>
   import('./pages/DiagnosticsPage').then(m => ({ default: m.DiagnosticsPage }))
 );
 
-// Add inside the <Routes> block (around line 140)
+// Add inside the inner <Routes> block (around line 260). That block is already
+// wrapped in <Suspense>, so the route needs no Suspense of its own.
 // This maps the URL "/diagnostics" to your page
 <Route path="/diagnostics" element={
-  <Suspense fallback={<PageLoader />}>
-    <DiagnosticsPage tagValues={tagValues} alarms={alarms} userRole={userRole} />
-  </Suspense>
+  <DiagnosticsPage tagValues={tagValues} alarms={alarms} userRole={auth.user?.role ?? ''} />
 } />
 ```
 
@@ -81,7 +80,7 @@ const DiagnosticsPage = lazy(() =>
 
 ### Step 3: Add the sidebar navigation link in AppShell.tsx
 
-In `frontend/src/components/layout/AppShell.tsx`, add an entry to the `NAV_ITEMS` array (around line 42). This is the list that controls what appears in the sidebar:
+In `frontend/src/components/layout/AppShell.tsx`, add an entry to the `NAV_ITEMS` array (around line 52). This is the list that controls what appears in the sidebar:
 
 ```tsx
 // Import an icon for your page (browse options at https://lucide.dev/icons)
@@ -104,7 +103,7 @@ The `NAV_ITEMS` array controls the entire sidebar. Each entry has:
 | `label` | `string`              | Text label shown next to the icon |
 | `roles` | `string[] \| null`    | `null` = visible to all users. Array = only visible to listed roles |
 
-Role values are: `operator`, `supervisor`, `engineer`, `designer`. Higher roles inherit lower roles — an engineer can see everything a supervisor can see.
+Role values are: `operator`, `supervisor`, `engineer`, `designer`. The `roles` list is matched exactly, so higher roles do **not** inherit it: list every role that should see the page (e.g., `['engineer', 'designer']`). Signed-out users only see items whose `roles` is `null`.
 
 ---
 
@@ -118,8 +117,8 @@ Create a new file at `frontend/src/components/widgets/Speedometer.tsx`:
 
 ```tsx
 import type { TagValue, TextStyle } from '../../types';
-import { getContainerClasses, shouldShowTitle, getTitleClasses, shouldShowExtras } from './chromeUtils';
-import { buildTextStyle } from '../../lib/textStyle';
+import { getContainerClasses, shouldShowTitle, getTitleClasses, shouldShowExtras } from '../../lib/widgetChrome';
+import { textStyleToCSS } from '../../lib/textStyle';
 
 interface Props {
   title: string;
@@ -145,11 +144,11 @@ export function Speedometer({
   return (
     <div className={`${getContainerClasses(chrome)} h-full flex flex-col justify-center items-center`}>
       {shouldShowTitle(chrome) && (
-        <div className={getTitleClasses(chrome)} style={buildTextStyle(titleStyle)}>
+        <div className={getTitleClasses(chrome)} style={textStyleToCSS(titleStyle)}>
           {title}
         </div>
       )}
-      <div className="text-3xl font-bold text-slate-100" style={buildTextStyle(valueStyle)}>
+      <div className="text-3xl font-bold text-slate-100" style={textStyleToCSS(valueStyle)}>
         {value.toFixed(1)}{units && <span className="text-lg ml-1 text-slate-400">{units}</span>}
       </div>
       {/* Progress bar */}
@@ -171,8 +170,8 @@ export function Speedometer({
 
 - The widget receives `tagValues` (a dictionary of all current tag values, updated live via WebSocket) and looks up its bound tag by name — just like reading a PLC variable by its symbolic name
 - Support the `chrome` prop (`'full' | 'compact' | 'none'`) to control how much decoration (title bar, borders) the widget shows
-- Support `titleStyle` and `valueStyle` for text customization via `buildTextStyle()`
-- Use the `chromeUtils` helpers for consistent look and feel across all widgets
+- Support `titleStyle` and `valueStyle` for text customization via `textStyleToCSS()` (`frontend/src/lib/textStyle.ts`)
+- Use the helpers in `frontend/src/lib/widgetChrome.ts` for consistent look and feel across all widgets
 
 ### Step 2: Register in the widget type catalog
 
@@ -241,7 +240,7 @@ Properties are read from the widget's saved configuration (`widget.props`, alias
 
 ### Step 4: Add property panel fields (if needed)
 
-If your widget has custom settings that the designer needs to configure (like min/max range, units, etc.), add them in `frontend/src/components/designer/PropertyPanel.tsx`. Search for `widget.type ===` to see examples of how other widgets add their type-specific property fields:
+If your widget has custom settings that the designer needs to configure (like min/max range, units, etc.), add them in `frontend/src/components/designer/PropertyPanel.tsx`. Search for `widget.type ===` to see examples of how other widgets add their type-specific property fields. Inside the panel, `setProp(key, value)` saves one property of the selected widget:
 
 ```tsx
 {/* Speedometer range settings */}
@@ -254,7 +253,7 @@ If your widget has custom settings that the designer needs to configure (like mi
         <input
           type="number"
           value={widget.props.min as number ?? 0}
-          onChange={e => onUpdateProps({ min: Number(e.target.value) })}
+          onChange={e => setProp('min', Number(e.target.value))}
           className="mt-1 w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-sm text-slate-200"
         />
       </label>
@@ -263,7 +262,7 @@ If your widget has custom settings that the designer needs to configure (like mi
         <input
           type="number"
           value={widget.props.max as number ?? 100}
-          onChange={e => onUpdateProps({ max: Number(e.target.value) })}
+          onChange={e => setProp('max', Number(e.target.value))}
           className="mt-1 w-full bg-slate-700 border border-slate-600 rounded px-2 py-1 text-sm text-slate-200"
         />
       </label>
@@ -313,10 +312,13 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.routing import CommitBeforeResponseRoute
 from app.api.deps import get_current_user, require_role
 from app.models.user import User, UserRole
 
-router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"])
+# Every router uses CommitBeforeResponseRoute: it saves the request's database
+# changes before the answer goes back, so the browser's next read sees them.
+router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"], route_class=CommitBeforeResponseRoute)
 
 
 @router.get("/")
@@ -333,7 +335,7 @@ async def list_diagnostics(
 ```python
 from app.api import diagnostics
 
-# Add with the other include_router calls (around line 119)
+# Add with the other include_router calls (around line 151)
 app.include_router(diagnostics.router)
 ```
 
@@ -377,10 +379,10 @@ The HMI runs several background services (tag engine, alarm service, trend servi
 ```python
 from fastapi import Request
 
-@router.post("/trigger-alarm-eval")
-async def trigger_alarm_eval(request: Request):
+@router.post("/reload-alarms")
+async def reload_alarms(request: Request):
     alarm_service = request.app.state.alarm_service
-    await alarm_service.evaluate()
+    await alarm_service.reload_alarm_configs()  # re-read alarm settings from the database
     return {"status": "ok"}
 ```
 
@@ -395,17 +397,16 @@ Available services:
 After creating a backend endpoint, add a corresponding function in `frontend/src/lib/api.ts` so the frontend can call it:
 
 ```typescript
-// Add to the api object
-getDiagnostics: () => request<DiagnosticEntry[]>('/api/diagnostics/'),
+// Add to the api object. request() adds the /api prefix itself.
+getDiagnostics: () => request<DiagnosticEntry[]>('/diagnostics/'),
 createDiagnostic: (data: CreateDiagnosticPayload) =>
-  request<DiagnosticEntry>('/api/diagnostics/', {
+  request<DiagnosticEntry>('/diagnostics/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   }),
 ```
 
-The `request<T>()` helper automatically attaches the login token and handles error responses. You can then call `api.getDiagnostics()` from any page.
+The `request<T>()` helper automatically adds the `/api` prefix, the JSON content type and the login token, and handles error responses. You can then call `api.getDiagnostics()` from any page.
 
 ---
 
@@ -428,7 +429,7 @@ backend/app/integrations/
 │   ├── __init__.py
 │   ├── integration.py
 │   └── router.py
-└── ftp_hot_folder/          # Example: FTP file watcher
+└── ftp_hot_folder/          # Example: FTP server that forwards files to a printer
     ├── __init__.py
     └── integration.py
 ```
@@ -620,6 +621,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.api.deps import require_role
+from app.core.routing import CommitBeforeResponseRoute
 from app.models.user import User, UserRole
 
 if TYPE_CHECKING:
@@ -633,6 +635,7 @@ class TareBody(BaseModel):
 def create_router(integration: "ScaleReaderIntegration") -> APIRouter:
     """Factory: create a router bound to a specific integration instance."""
     router = APIRouter(
+        route_class=CommitBeforeResponseRoute,
         prefix="/api/integrations/scale",
         tags=["integrations-scale"],
     )
@@ -720,7 +723,7 @@ Integration configurations are stored in the `integrations` table (`backend/app/
 |-------------|-----------|----------|---------------|
 | **Zebra Printer** | `zebra_printer` | TCP/9100, ZPL | status, labels_in_queue, print_speed, darkness, head_open, paper_out, ribbon_out, paused |
 | **Cognex DataMan** | `cognex_dataman` | TCP, DMCC | status, last_result, last_result_time, total_reads, device_type, firmware |
-| **FTP Hot Folder** | `ftp_hot_folder` | FTP/filesystem | (file monitoring) |
+| **FTP Hot Folder** | `ftp_hot_folder` | FTP server (pyftpdlib) | status, files_processed, last_file — each uploaded file is sent to a Zebra printer (TCP 9100) as ZPL, then deleted |
 
 ---
 
@@ -815,7 +818,7 @@ The reporting system computes OEE (Overall Equipment Effectiveness) and machine 
 
 - **ReportingService** (`backend/app/services/reporting_service.py`) — The calculation engine. Queries trend_data and alarm_history tables, computes time intervals, and returns OEE, uptime, downtime, idle time, and production counts.
 - **Reporting API** (`backend/app/api/reporting.py`) — HTTP endpoints that the browser calls to get report data (summary, time-series charts, downtime periods, Pareto analysis).
-- **Reports Page** (`frontend/src/pages/ReportsPage.tsx`) — The browser UI with summary cards, OEE trend charts, downtime Pareto, and production volume charts.
+- **Reports Page** (`frontend/src/pages/ReportsPage.tsx`) — The browser UI: a Live (last 8 hours) tab and a Historical tab, with summary cards, OEE breakdown, time breakdown bar, downtime periods table, and (Historical) OEE trend, production volume, machine state and downtime Pareto charts.
 
 ### How metrics are computed
 
@@ -824,13 +827,13 @@ The reporting system computes OEE (Overall Equipment Effectiveness) and machine 
 2. **Reject count**: Count of alarm activations for configured "reject fault tags" in the timeframe, derived from alarm_history.
 
 3. **Machine states** (uptime, downtime, idle):
-   - **Uptime**: Time the cycling tag is true AND no downtime alarm is active.
-   - **Downtime**: Time any configured downtime alarm tag is active. Derived from alarm_history (triggered_at to cleared_at).
+   - **Uptime**: Time the cycling tag is true AND the machine is not in downtime. With no cycling tag configured, uptime is all time that isn't downtime.
+   - **Downtime**: Time any **critical**-severity alarm is active. Derived from alarm_history (triggered_at to cleared_at) plus currently active alarms.
    - **Idle**: Time the machine is neither cycling nor in downtime.
 
 4. **Downtime exception faults**: Configured fault tags that cap their downtime at 5 minutes per occurrence. Time beyond 5 minutes counts as idle.
 
-5. **OEE**: Availability (uptime / (uptime + downtime)) × Performance (rate / target_rate) × Quality (count / (count + rejects)).
+5. **OEE**: Availability (uptime / (uptime + downtime)) × Performance (rate / target_rate, capped at 1.0) × Quality (count / (count + rejects)).
 
 ### Production settings storage
 
@@ -840,13 +843,13 @@ Configuration is stored in the `app_settings` table as key-value pairs:
 |-----|-------|
 | `production.good_count_tag` | Tag name string (e.g., `"Line1.GoodCount"`) |
 | `production.reject_fault_tags` | JSON array of tag names |
-| `production.downtime_alarm_tags` | JSON array of tag names |
 | `production.cycling_tag` | Tag name string (boolean cycling indicator) |
 | `production.downtime_exception_tags` | JSON array of tag names (5-min downtime cap) |
 | `production.target_rate` | Target bags/hr for OEE performance calculation |
 | `production.machine_status_tag` | Tag name for top bar machine status indicator |
 | `production.cycle_start_tag` | Boolean tag written to true by top bar Cycle Start button |
 | `production.reset_tag` | Boolean tag written to true by top bar Reset button |
+| `production.alarm_marquee_speed` | Scroll speed of the top bar alarm banner |
 
 ### Downtime annotations
 
@@ -900,9 +903,9 @@ The Service page (`frontend/src/pages/ServicePage.tsx`) provides manual I/O moni
 
 ### Architecture
 
-The page has two sections:
+The page has two parts:
 
-**I/O Monitor** — Live read-only display of all tags with the "Input" or "Output" label. Tags are split into separate Input and Output columns with real-time value updates via WebSocket. Displays engineering units and enum mappings.
+**I/O Monitor** — A side panel, opened and closed with the **I/O** button in the page header, with a live read-only display of all tags with the "Input" or "Output" label. Tags are split into separate Input and Output lists with real-time value updates via WebSocket. Displays engineering units and enum mappings.
 
 **Service Controls** — All tags with the "Service" label, grouped by their additional labels. Each tag is presented as an interactive control with one of three modes:
 
@@ -914,7 +917,7 @@ The page has two sections:
 
 ### Configuration API
 
-Service page settings (per-tag mode overrides and group ordering) are stored in the `app_settings` table under the key `service.config`.
+Service page settings (per-tag mode overrides and the order of controls and I/O tags) are stored in the `app_settings` table under the key `service.config`.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -941,13 +944,13 @@ The fault help dialog provides contextual troubleshooting guidance when alarms t
 The feature spans the full stack:
 
 **Backend:**
-- **Media API** (`backend/app/api/media.py`) — File upload/serve/delete endpoints at `/api/media`. Images are stored on disk in `backend/media/fault_help/` with UUID filenames. Supports PNG, JPG, GIF (including animated), and WEBP up to 10 MB. Upload/delete requires Engineer or Designer role; serving is unauthenticated so operators can view images.
+- **Media API** (`backend/app/api/media.py`) — File upload/serve/delete endpoints at `/api/media`. Images are stored on disk in `media/fault_help/` under the data directory (`backend/media/fault_help/` when running from source) with UUID filenames. Supports PNG, JPG, GIF (including animated), and WEBP up to 10 MB. Upload, list and delete require the Engineer or Designer role; serving an image is unauthenticated so operators can view images.
 - **AlarmService** (`backend/app/services/alarm_service.py`) — Maintains a `_help_cache` (tag_id → help config) populated during `load_alarm_configs()`. The `_broadcast_alarm()` and `broadcast_alarms_snapshot()` methods include `help_image`, `help_text`, and `help_enabled` fields in WebSocket alarm messages.
 
 **Frontend:**
 - **FaultHelpDialog** (`frontend/src/components/FaultHelpDialog.tsx`) — Dialog component displaying the alarm severity/message, help image, troubleshooting text, and Acknowledge/Dismiss buttons. Uses the existing `Dialog` component in wide mode.
 - **Auto-popup logic** (`frontend/src/App.tsx`) — A `useEffect` watches the `alarms` array from `useWebSocket`. When a new `active_unacked` alarm appears with `help_enabled=true` and `help_image` set, the dialog auto-opens. Tracks shown alarm IDs to prevent re-popping the same alarm. Shows highest-severity alarm first when multiple trigger simultaneously.
-- **Configuration UI** (`frontend/src/pages/SettingsPage.tsx`) — The `FaultHelpConfig` component appears in the alarm section of the tag editor when alarms are enabled. Provides a checkbox to enable the help dialog, a file upload button with image preview, and a textarea for help instructions.
+- **Configuration UI** (`frontend/src/components/settings/shared.tsx`, used by `TagsSettings.tsx`) — The `FaultHelpConfig` component appears in the alarm section of the tag editor when alarms are enabled. Provides a checkbox to enable the help dialog, a file upload button with image preview, and a textarea for help instructions.
 
 ### Configuration data flow
 
@@ -986,7 +989,7 @@ The help configuration is stored in the tag's `alarm_config` JSON field (no data
 | `backend/app/services/alarm_service.py` | Help cache + WebSocket broadcast of help fields |
 | `frontend/src/components/FaultHelpDialog.tsx` | Dialog UI component |
 | `frontend/src/App.tsx` | Auto-popup detection logic |
-| `frontend/src/pages/SettingsPage.tsx` | `FaultHelpConfig` component in tag editor |
+| `frontend/src/components/settings/shared.tsx` | `FaultHelpConfig` component in tag editor |
 
 ---
 
@@ -1042,7 +1045,7 @@ The ZPL renderer requires three additional Python packages: `Pillow`, `python-ba
 
 ## Testing
 
-Automated tests verify that the application works correctly after code changes — like running a self-diagnostic on a PLC after modifying the program. The project has 252 tests that check alarm state transitions, OEE calculations, tag simulation, authentication, API endpoints, and widget rendering.
+Automated tests verify that the application works correctly after code changes — like running a self-diagnostic on a PLC after modifying the program. The project has about 630 tests that check alarm state transitions, OEE calculations, tag simulation, tag writes, OPC UA reads, authentication, API endpoints, the screen designer, and widget rendering.
 
 The backend uses **pytest** (the standard Python testing tool) and the frontend uses **Vitest** (a JavaScript testing tool).
 
@@ -1084,7 +1087,9 @@ httpx>=0.27
 freezegun>=1.4
 ```
 
-Install with: `cd backend && pip install -r requirements-dev.txt`
+Install them into the project's virtual environment (the one `./dev.sh install` creates), from the project root: `.venv/bin/pip install -r backend/requirements-dev.txt` (Windows: `.venv\Scripts\pip install -r backend\requirements-dev.txt`)
+
+The `test` commands are only in `dev.sh`. On Windows, run `..\.venv\Scripts\python -m pytest tests/` in `backend\` and `npx vitest run` in `frontend\`.
 
 Frontend test libraries are listed in `frontend/package.json` and are installed automatically with `npm install` (they're marked as development-only and don't ship in production builds).
 
@@ -1093,31 +1098,35 @@ Frontend test libraries are listed in `frontend/package.json` and are installed 
 ```
 backend/tests/
 ├── conftest.py                     # Shared fixtures (DB sessions, auth tokens, test client)
-├── unit/
+├── unit/                           # 19 test files, for example:
 │   ├── test_reporting_intervals.py # Interval arithmetic (_clamp, _subtract, _build)
 │   ├── test_reporting_oee.py       # OEE formula, bucket generation, exception capping
-│   ├── test_alarm_state_machine.py # Alarm state transitions (all 6 paths)
+│   ├── test_alarm_state_machine.py # Alarm state transitions
 │   ├── test_alarm_conditions.py    # Boolean coercion edge cases
-│   ├── test_tag_simulation.py      # Simulation modes (sine, ramp, random, toggle, enum)
+│   ├── test_tag_simulation.py      # Simulation modes
 │   ├── test_tag_coercion.py        # Value type coercion and serialization
+│   ├── test_tag_write_result.py    # Writes that the PLC confirms or refuses
+│   ├── test_tag_io_fields.py       # Tag export/import field list
+│   ├── test_opcua_browse.py        # OPC UA browsing
+│   ├── test_opcua_read_batching.py # OPC UA batch reads
+│   ├── test_script_engine.py       # Script sandbox, time limit, write_tag
 │   ├── test_auth_jwt.py            # JWT creation/decode/expiry, password hashing
 │   └── test_zpl_renderer.py        # ZPL-to-PNG rendering
-└── integration/
-    ├── test_auth_api.py            # Password/PIN login, role enforcement
-    ├── test_tags_api.py            # Tag CRUD, value reads and writes
-    └── test_reporting_api.py       # Summary, time-series, downtime, screens
+│   (plus audit, git, integrations manager and commit-before-response tests)
+└── integration/                    # 10 test files: auth, tags, tag export/import, alarms,
+                                    # jobs, screens layout, reporting, production settings,
+                                    # reason codes, project git
 
 frontend/src/
-├── hooks/__tests__/
-│   ├── useDesignMode.test.ts       # Editor state machine (30 tests)
-│   ├── useWebSocket.test.ts        # Reconnect backoff, message handling
-│   └── useAuth.test.ts             # Login/logout, localStorage persistence
-├── lib/__tests__/
-│   └── api.test.ts                 # Auth headers, error handling, URL encoding
-├── components/widgets/__tests__/
-│   ├── GaugeWidget.test.tsx        # Display modes, color thresholds
-│   ├── StatusIndicator.test.tsx    # Value-to-label mapping, color application
-│   └── WidgetRenderer.test.tsx     # Widget type dispatch, unknown type handling
+├── hooks/__tests__/                # useDesignMode (incl. absolute layout and drag), useWebSocket, useAuth
+├── lib/__tests__/                  # api client, absolute geometry, designer drop, tag search,
+│                                   # tag visibility, text style, setpoint range, alarm and label helpers
+├── components/widgets/__tests__/   # Gauge, StatusIndicator, Counter, Toggle, CommandButton,
+│                                   # NumericKeypad, WidgetRenderer
+├── components/designer/__tests__/  # Design canvas (absolute, drag), palette drag, property panel size
+├── components/__tests__/           # Fault help dialog, git panel, production settings, write error notice
+├── components/settings/__tests__/  # Tags settings
+├── pages/__tests__/                # Jobs page
 ├── test-setup.ts                   # Test environment setup (@testing-library/jest-dom)
 └── (root) vitest.config.ts         # Vitest configuration (jsdom, globals, setup)
 ```
@@ -1160,19 +1169,21 @@ Tests run entirely in memory — they don't touch your real `hmi.db` database or
 Unit tests check individual functions in isolation — no database, no HTTP server, no PLC connection. They import the function directly and verify its output for known inputs:
 
 ```python
-from app.services.reporting_service import ReportingService
+from datetime import datetime, timezone
+
+from app.services.reporting_service import _clamp_interval
+
+def _dt(hour):
+    return datetime(2024, 1, 1, hour, tzinfo=timezone.utc)
 
 def test_clamp_interval_within_range():
-    result = ReportingService._clamp_interval(
-        (100, 200), 50, 250
-    )
-    assert result == (100, 200)
+    # _clamp_interval(start, end, frame_start, frame_end)
+    result = _clamp_interval(_dt(2), _dt(4), _dt(0), _dt(6))
+    assert result == (_dt(2), _dt(4))
 
 def test_clamp_interval_partial_overlap():
-    result = ReportingService._clamp_interval(
-        (100, 200), 150, 250
-    )
-    assert result == (150, 200)
+    result = _clamp_interval(_dt(2), _dt(4), _dt(3), _dt(6))
+    assert result == (_dt(3), _dt(4))
 ```
 
 **Key patterns:**
@@ -1195,7 +1206,7 @@ async def test_login_valid_credentials(test_client, seeded_db):
     assert resp.status_code == 200
     data = resp.json()
     assert 'access_token' in data
-    assert data['role'] == 'designer'
+    assert data['user']['role'] == 'designer'
 ```
 
 **Key patterns:**
@@ -1235,11 +1246,11 @@ For testing shared logic modules ("hooks" — reusable behavior like login state
 import { renderHook, act } from '@testing-library/react'
 import { useDesignMode } from '../useDesignMode'
 
-it('toggles design mode', () => {
+it('enters edit mode', () => {
   const { result } = renderHook(() => useDesignMode())
-  expect(result.current.designMode).toBe(false)
-  act(() => { result.current.toggleDesignMode() })
-  expect(result.current.designMode).toBe(true)
+  expect(result.current.editing).toBe(false)
+  act(() => { result.current.enterEditMode([]) })
+  expect(result.current.editing).toBe(true)
 })
 ```
 
@@ -1269,17 +1280,19 @@ When adding a backend endpoint (see [Adding a Backend API Endpoint](#adding-a-ba
 
 ### Test Coverage
 
+Counts as of December 2026; they grow with the code.
+
 | Category | Tests | What's Covered |
 |----------|-------|----------------|
-| Backend unit | 147 | ReportingService (intervals, OEE, buckets), AlarmService (state machine, conditions), TagEngine (simulation, coercion), auth (JWT, passwords), ZPL renderer |
-| Backend integration | 25 | Auth API (login, PIN, roles), Tags API (CRUD, write), Reporting API (summary, time-series, downtime), Screens API |
-| Frontend unit | 80 | useDesignMode (30), useWebSocket (11), useAuth (4), API client (5), GaugeWidget (11), StatusIndicator (8), WidgetRenderer (5) |
-| **Total** | **252** | |
+| Backend unit | 265 | Reporting (intervals, OEE, buckets), alarms (state machine, conditions), tag engine (simulation, coercion, write results), tag export/import fields, OPC UA browse and batch reads, script engine, audit, git, integrations, auth (JWT, passwords), ZPL renderer |
+| Backend integration | 96 | Auth, tags, tag export/import, alarms, jobs, screens layout, reporting, production settings, reason codes and project git APIs |
+| Frontend unit | 273 | Design mode hook and canvas, WebSocket and auth hooks, API client and helpers, widgets, settings, Jobs page |
+| **Total** | **634** | |
 
 ### What's Not Covered
 
 - **E2E tests** — No Playwright/Cypress browser automation (recommended as a future addition)
-- **Protocol drivers** — OPC-UA, Modbus, EtherNet/IP, MQTT drivers require hardware or protocol simulators
+- **Protocol drivers** — Modbus, EtherNet/IP and MQTT drivers, and OPC UA beyond browsing and batch reads, require hardware or protocol simulators
 - **Visual regression** — No screenshot comparison for widgets
 - **Load testing** — Not typical for industrial HMI applications
 
@@ -1351,7 +1364,7 @@ useEffect(() => {
 
 ### Styling
 
-The application uses a dark industrial theme (dark gray backgrounds, light text) via Tailwind CSS — a utility-based styling system where you apply small CSS classes directly in the markup (e.g., `className="text-slate-100 bg-slate-800"` means light text on a dark background). The accent color is customizable at runtime via Settings > Branding.
+The application is styled with Tailwind CSS — a utility-based styling system where you apply small CSS classes directly in the markup (e.g., `className="text-slate-100 bg-slate-800"` means light text on a dark background). Themes (light and dark) and the accent color are chosen at runtime under Settings > Preferences; theme colors reach the markup as CSS variables such as `var(--hmi-text-primary)` and `var(--hmi-bg-surface)`.
 
 ---
 
@@ -1419,11 +1432,18 @@ async def get_item(id: int, session: AsyncSession = Depends(get_db)):
 The `get_db()` function provides a database connection to each endpoint. It automatically saves changes on success and rolls back on error — no manual commit/rollback needed in most cases:
 
 ```python
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
+async def get_db(connection: HTTPConnection) -> AsyncSession:
     async with async_session() as session:
-        yield session
-        await session.commit()
+        connection.state.db_session = session
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
 ```
+
+FastAPI runs the code after `yield` only once the response has been sent, so routers use `route_class=CommitBeforeResponseRoute` (`backend/app/core/routing.py`) to commit the session before the response goes out. Use it on every new router, or a browser that re-reads right after a write can still get the old data.
 
 For background services that need database access outside of an HTTP request (e.g., the trend service logging data), create sessions directly:
 
@@ -1439,7 +1459,7 @@ async with async_session() as session:
 
 ## API Reference
 
-This is the complete list of HTTP endpoints the backend provides. The browser UI calls these to read and write data. They can also be called from external systems (e.g., a SCADA system, an MES, or a custom script) using standard HTTP requests with a JWT authentication token.
+These are the HTTP endpoints the backend provides. The browser UI calls these to read and write data. They can also be called from external systems (e.g., a SCADA system, an MES, or a custom script) using standard HTTP requests with a JWT authentication token. While the server runs, the full machine-readable list is at `/docs` (interactive) and `/openapi.json`.
 
 ### Authentication
 
@@ -1447,22 +1467,35 @@ This is the complete list of HTTP endpoints the backend provides. The browser UI
 |--------|------|-------------|
 | POST | `/api/auth/login` | Password login — returns JWT token |
 | POST | `/api/auth/pin-login` | PIN login — returns JWT token |
+| POST | `/api/auth/logout` | Log out (recorded in the audit trail) |
 
 ### Tags
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/tags/` | List all tags |
+| POST | `/api/tags/` | Create a tag |
+| PUT | `/api/tags/{tag_id}` | Update a tag |
+| DELETE | `/api/tags/{tag_id}` | Delete a tag |
+| GET | `/api/tags/by-name/{tag_name}` | Get a tag by name |
 | GET | `/api/tags/values` | Current tag values (snapshot) |
-| POST | `/api/tags/values/{name}/write` | Write a value to a tag |
+| GET | `/api/tags/values/{tag_name}` | Current value of one tag |
+| POST | `/api/tags/values/{tag_name}/write` | Write a value to a tag |
 | GET | `/api/tags/export/csv` | Export tags as HMI CSV |
 | POST | `/api/tags/import/csv` | Import tags from HMI CSV |
 | POST | `/api/tags/import/codesys` | Import tags from CODESYS XML |
 | POST | `/api/tags/import/codesys/preview` | Preview CODESYS import |
 | POST | `/api/tags/import/rslogix500` | Import tags from RSLogix 500 CSV |
 | POST | `/api/tags/import/rslogix500/preview` | Preview RSLogix 500 import |
+| POST | `/api/tags/rename-references` | Update screen widgets that refer to a renamed tag (body: `{ old_name, new_name }`) |
 | POST | `/api/tags/bulk/delete` | Bulk delete tags |
 | POST | `/api/tags/bulk/update` | Bulk update tag fields |
+| POST | `/api/tags/bulk/add-labels` | Add labels to many tags |
+| POST | `/api/tags/bulk/remove-labels` | Remove labels from many tags |
+| GET / POST | `/api/tags/templates` | List / create tag templates |
+| GET / POST | `/api/tags/labels` | List / create tag labels |
+| PUT / DELETE | `/api/tags/labels/{label_id}` | Update / delete a label |
+| POST / DELETE | `/api/tags/{tag_id}/labels/{label_id}` | Add / remove one label on one tag |
 
 Adding a tag setting: add the column to `Tag`, then to `TAG_FIELDS` in `backend/app/services/tag_io.py` (and a sample value in `backend/tests/unit/tag_io_samples.py`). The tag CSV export/import and project save/load/export/import all read that list. `tests/unit/test_tag_io_fields.py` fails when a `Tag` column is in neither `TAG_FIELDS` nor `TAG_COLUMNS_NOT_EXPORTED`, and checks that the import dialog's choices in `frontend/src/lib/tagImportFields.ts` match `CSV_UPDATE_GROUPS`.
 
@@ -1471,12 +1504,16 @@ Adding a tag setting: add the column to `Tag`, then to `TAG_FIELDS` in `backend/
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/screens/` | List all screens |
+| GET | `/api/screens/{screen_id}` | Get a screen |
 | GET | `/api/screens/by-slug/{slug}` | Get screen by URL slug |
 | POST | `/api/screens/` | Create a new screen |
-| PUT | `/api/screens/{id}` | Update screen layout (auto-versions) |
-| DELETE | `/api/screens/{id}` | Delete a screen |
-| GET | `/api/screens/{id}/versions` | Screen version history |
+| PUT | `/api/screens/{screen_id}` | Update screen layout (auto-versions) |
+| PUT | `/api/screens/reorder` | Change the order of the screen tabs |
+| DELETE | `/api/screens/{screen_id}` | Delete a screen |
+| GET | `/api/screens/{screen_id}/versions` | Screen version history |
 | GET | `/api/screens/templates/list` | List screen templates |
+| POST | `/api/screens/templates` | Create a screen template |
+| GET / PUT / DELETE | `/api/screens/templates/{template_id}` | Get / update / delete a screen template |
 
 ### Alarms
 
@@ -1484,36 +1521,40 @@ Adding a tag setting: add the column to `Tag`, then to `TAG_FIELDS` in `backend/
 |--------|------|-------------|
 | GET | `/api/alarms/active` | Active alarms |
 | GET | `/api/alarms/history` | Alarm history (with pagination) |
-| POST | `/api/alarms/{id}/acknowledge` | Acknowledge an alarm |
+| POST | `/api/alarms/{alarm_id}/acknowledge` | Acknowledge an alarm |
 
 ### Trends
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/trends/data/{tag_id}` | Historical trend data for a tag |
+| GET / POST | `/api/trends/views` | List / save trend views |
+| DELETE | `/api/trends/views/{view_id}` | Delete a saved trend view |
 
 ### Data Sources
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/datasources` | List data sources with connection status |
-| POST | `/api/datasources` | Create a data source |
-| PUT | `/api/datasources/{id}` | Update a data source |
-| DELETE | `/api/datasources/{id}` | Delete a data source |
-| POST | `/api/datasources/{id}/connect` | Test connection (auto-detects OPC-UA address prefix) |
-| POST | `/api/datasources/{id}/browse` | Full recursive tag browse |
-| POST | `/api/datasources/{id}/browse-level` | Lazy single-level browse (body: `{ parent_node_id }`) |
-| POST | `/api/datasources/{id}/browse-cache-clear` | Clear cached browse results |
+| GET | `/api/datasources/` | List data sources with connection status |
+| POST | `/api/datasources/` | Create a data source |
+| PUT | `/api/datasources/{ds_id}` | Update a data source |
+| DELETE | `/api/datasources/{ds_id}` | Delete a data source |
+| POST | `/api/datasources/{ds_id}/connect` | Connect / reconnect (auto-detects OPC-UA address prefix) |
+| POST | `/api/datasources/{ds_id}/browse` | Full recursive tag browse |
+| POST | `/api/datasources/{ds_id}/browse-level` | Lazy single-level browse (body: `{ parent_node_id }`) |
+| POST | `/api/datasources/{ds_id}/browse-cache-clear` | Clear cached browse results |
 
 ### Jobs
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/jobs/` | List all jobs |
+| GET | `/api/jobs/{job_id}` | Get a job |
 | POST | `/api/jobs/` | Create a job |
-| PUT | `/api/jobs/{id}` | Update a job (auto-versions) |
-| DELETE | `/api/jobs/{id}` | Delete a job |
-| POST | `/api/jobs/{id}/download` | Download job setpoints to machine |
+| PUT | `/api/jobs/{job_id}` | Update a job (auto-versions) |
+| DELETE | `/api/jobs/{job_id}` | Delete a job |
+| GET | `/api/jobs/{job_id}/history` | Job version history |
+| POST | `/api/jobs/{job_id}/download` | Download job setpoints to machine |
 | POST | `/api/jobs/upload-from-machine` | Capture current values as a new job |
 
 ### Reporting
@@ -1523,7 +1564,7 @@ Adding a tag setting: add the column to `Tag`, then to `TAG_FIELDS` in `backend/
 | GET | `/api/reporting/summary` | Compute report metrics for a timeframe |
 | GET | `/api/reporting/time-series` | Bucketed metrics for charts (day/week/month) |
 | GET | `/api/reporting/downtime-periods` | List downtime periods in timeframe |
-| PUT | `/api/reporting/downtime-periods/{id}/annotate` | Tag a downtime period with reason code |
+| PUT | `/api/reporting/downtime-periods/annotate` | Tag a downtime period with a reason code (the period is identified in the JSON body) |
 | GET | `/api/reporting/downtime-summary` | Downtime Pareto analysis by reason code |
 | GET | `/api/production/settings/` | Get production/reporting settings |
 | PUT | `/api/production/settings/` | Update production/reporting settings |
@@ -1532,19 +1573,71 @@ Adding a tag setting: add the column to `Tag`, then to `TAG_FIELDS` in `backend/
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/reason-codes/` | List downtime reason codes |
+| GET | `/api/reason-codes/` | List downtime reason codes (`?active_only=true` for active ones) |
 | POST | `/api/reason-codes/` | Create a reason code |
-| PUT | `/api/reason-codes/{id}` | Update a reason code |
-| DELETE | `/api/reason-codes/{id}` | Soft-delete a reason code |
+| PUT | `/api/reason-codes/{rc_id}` | Update a reason code |
+| DELETE | `/api/reason-codes/{rc_id}` | Soft-delete a reason code |
 
 ### Users
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/users/` | List users |
-| POST | `/api/users/` | Create a user |
-| PUT | `/api/users/{id}` | Update a user |
-| DELETE | `/api/users/{id}` | Delete a user |
+| GET | `/api/users/` | List users (Supervisor or higher) |
+| POST | `/api/users/` | Create a user (Supervisor or higher) |
+| PUT | `/api/users/{user_id}` | Update a user (Supervisor or higher) |
+| DELETE | `/api/users/{user_id}` | Delete a user (Engineer or Designer) |
+
+### Scripts and Audit Trail
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/api/scripts/execute` | Run a button script on the server |
+| GET | `/api/audit/` | Audit trail entries |
+
+### Projects
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET / POST | `/api/projects/` | List / create projects |
+| GET | `/api/projects/active` | The active project (or null) |
+| GET | `/api/projects/active/dirty` | Whether the running state differs from the active project's last save |
+| GET | `/api/projects/files` | List project files in the projects directory |
+| GET | `/api/projects/files/{filename}/download` | Download a project file |
+| DELETE | `/api/projects/files/{filename}` | Delete a project file |
+| GET / PUT / DELETE | `/api/projects/{project_id}` | Get / update / delete a project |
+| GET | `/api/projects/{project_id}/export` | Export a project as `.hmi.json` |
+| POST | `/api/projects/{project_id}/save` | Save the running state to the project |
+| POST | `/api/projects/{project_id}/save-as` | Save the running state as a new project |
+| POST | `/api/projects/{project_id}/load` | Load a project into the running HMI |
+| POST | `/api/projects/create-blank` | Create a blank project |
+| POST | `/api/projects/create-demo` | Create the demo project |
+| POST | `/api/projects/import/preview` | Preview an import |
+| POST | `/api/projects/import` | Import a `.hmi.json` file |
+| POST | `/api/projects/open-file` | Open a project file from the projects directory |
+| GET / POST | `/api/projects/{project_id}/profiles/` | List / create machine profiles |
+| GET / PUT / DELETE | `/api/projects/{project_id}/profiles/{profile_id}` | Get / update / delete a machine profile |
+| POST | `/api/projects/{project_id}/profiles/{profile_id}/clone` | Copy a machine profile |
+| GET | `/api/projects/git/status`, `/diff`, `/log`, `/branches` | Version control status, diff, recent commits, branches |
+| POST | `/api/projects/git/commit`, `/push`, `/pull`, `/checkout` | Commit, push, pull (rebase) and switch branch |
+
+### Integrations
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/integrations/types` | Available integration types |
+| GET / POST | `/api/integrations/` | List / add integrations |
+| PUT / DELETE | `/api/integrations/{int_id}` | Update / delete an integration |
+
+Running integrations add their own endpoints: the Zebra printer under `/api/integrations/zebra/` (`status`, `info`, `test-label`, `send-zpl`, `speed`, `darkness`) and the Cognex DataMan under `/api/integrations/dataman/` (`status`, `image`, `trigger`).
+
+### Branding and Preferences
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET / PUT | `/api/branding/` | Site title, navigation title, accent color (GET needs no login) |
+| GET | `/api/branding/favicon` | The custom favicon |
+| GET / PUT | `/api/branding/custom-themes` | Custom theme presets |
+| GET / PUT | `/api/preferences/` | Application preferences, such as defaults for new screens |
 
 ### Service Config
 
@@ -1569,15 +1662,25 @@ Adding a tag setting: add the column to `Tag`, then to `TAG_FIELDS` in `backend/
 | POST | `/api/zpl-preview/render` | Render ZPL text to PNG (JSON body: `{ zpl, dpi }`) |
 | POST | `/api/zpl-preview/render-file` | Render uploaded ZPL file to PNG (multipart form + DPI) |
 
-### System Update
+### System, Logs and Update
 
 | Method | Path | Description |
 |--------|------|-------------|
+| GET | `/api/health`, `/api/system/health` | Health checks (no auth; the kiosk script polls the second) |
+| GET | `/api/system/version` | App version (no auth) |
 | GET | `/api/system/info` | System info (version, platform, python version, install type, uptime) |
-| POST | `/api/system/update/validate` | Validate an update package without applying (multipart upload) |
-| POST | `/api/system/update/apply` | Apply an update package and schedule restart (multipart upload) |
+| GET | `/api/system/support-info` | Support details (hostname, network, disks, removable drives, TeamViewer) |
+| GET / PUT | `/api/system/settings` | System settings, such as the PLC version tag |
+| GET | `/api/system/files/browse` | Browse folders on the server, for picking an update package |
+| POST | `/api/system/update/validate-path` | Validate an update package at a path on the server |
+| POST | `/api/system/update/apply-path` | Apply an update package at a path on the server and schedule restart |
+| POST | `/api/system/update/validate` | Validate an uploaded update package without applying (multipart upload) |
+| POST | `/api/system/update/apply` | Apply an uploaded update package and schedule restart (multipart upload) |
+| POST | `/api/system/shutdown` | Shut down the HMI server (Engineer or Designer) |
+| GET | `/api/logs/` | Application log entries |
+| GET | `/api/logs/export/csv` | Export application logs as CSV |
 
-The system supports both **source-mode** and **compiled-mode** (PyInstaller) update packages. Source packages contain `backend/app/` with Python source; compiled packages contain `hmi-server/` with the native binary and `_internal/` directory. The package type must match the running installation type — mismatched packages are rejected with a clear error message. The `GET /api/system/info` response includes `is_compiled: true/false` to indicate the current install type.
+The Software Update tab uses the `-path` endpoints with the server-side file browser. The system supports both **source-mode** and **compiled-mode** (PyInstaller) update packages. Source packages contain `backend/app/` with Python source; compiled packages contain `hmi-server/` with the native binary and `_internal/` directory. The package type must match the running installation type — mismatched packages are rejected with a clear error message. The `GET /api/system/info` response includes `is_compiled: true/false` to indicate the current install type.
 
 ### WebSocket
 
@@ -1585,6 +1688,6 @@ The system supports both **source-mode** and **compiled-mode** (PyInstaller) upd
 |------|-------------|
 | `/ws` | Real-time tag values and alarm updates |
 
-**Message types:** `snapshot` (initial state), `tag_update` (value deltas), `alarm` (state changes), `alarms_snapshot` (full alarm list on reconnect/reload), `keepalive` (every 30s)
+**Message types:** `snapshot` (initial state), `tag_update` (value deltas), `alarm` (state changes), `alarms_snapshot` (full alarm list on reconnect/reload), `datasource_status` (data source connection states), `keepalive` (every 30s)
 
 Alarm messages include optional fault help fields: `help_image` (media ID), `help_text` (instructions), `help_enabled` (boolean). These are populated from the tag's `alarm_config` JSON and used by the frontend to auto-show the fault help dialog.

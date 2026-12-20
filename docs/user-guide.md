@@ -6,31 +6,33 @@ This guide covers day-to-day operation and configuration of the HMI from the web
 
 ## Logging In
 
+You don't need to sign in to view screens, trends, alarms, jobs and reports. Sign in to make changes or use controls that need a role: press **Login** at the bottom of the sidebar, or sign in when the HMI asks ("Sign in to perform this action").
+
 The HMI supports two login modes:
 
 1. **Username / Password** — For engineers and designers. Enter your username and password, then click **Sign In**.
-2. **PIN** — For operators and supervisors. Switch to the **PIN** tab, enter your 4-digit PIN on the numeric keypad, and click **Sign In**.
+2. **PIN** — For operators and supervisors. Switch to the **PIN** tab, enter your PIN on the numeric keypad, and click **Sign In with PIN**.
 
-After login, the header shows your name, role, and a **Logout** button. Sessions expire after 8 hours (configurable) or 30 minutes of inactivity.
+After login, the bottom of the sidebar shows your name, role, and a **Logout** button. Sessions expire after 8 hours (configurable) or 30 minutes of inactivity.
 
 ## Navigating the Application
 
 The sidebar provides access to all pages. Pages are filtered by role — operators see a streamlined sidebar, while engineers and designers see configuration tools.
 
-| Page | Purpose | Minimum Role |
+| Page | Purpose | Who sees it |
 |------|---------|--------------|
-| **Dashboard** | Live process screens with real-time widgets | Operator |
-| **Trends** | Historical data charting with saved views | Operator |
-| **Alarms** | Active alarms, acknowledgment, and history | Operator |
-| **Jobs** | Recipe/job management and download | Operator (view) / Supervisor (manage) |
-| **Reports** | OEE and production reports with charts | Operator |
+| **Dashboard** | Live process screens with real-time widgets | Everyone (no sign-in needed) |
+| **Trends** | Historical data charting with saved views | Everyone |
+| **Alarms** | Active alarms, acknowledgment, and history | Everyone |
+| **Jobs** | Recipe/job management and download | Everyone (view) / Supervisor (manage) |
+| **Reports** | OEE and production reports with charts | Everyone |
 | **Projects** | Configuration bundles — export, import, switch | Engineer |
-| **Settings** | Tags, data sources, integrations, users, branding, audit trail | Engineer |
-| **Factory Config** | Touch-friendly parameter editing for commissioning | Operator (view) / Engineer (edit) |
+| **Settings** | Preferences and branding, tags, data sources, integrations, reporting, users, audit trail, system | Engineer |
+| **Factory Config** | Touch-friendly parameter editing for commissioning | Engineer |
 | **Service** | Manual I/O monitoring and equipment actuation | Engineer |
-| **Support** | System info, application logs, ZPL label preview | Operator |
+| **Support** | Support screen, system info, application logs, software update, ZPL label preview | Everyone |
 
-The **Connected** indicator in the header shows whether the browser is receiving live data from the server. Green means live data is flowing (tag values are updating). If it turns red, the browser has lost connection to the server — this could mean the backend service has stopped, a network cable was disconnected, or the server is restarting after an update. It will automatically reconnect when the server is available again. The alarm banner at the top scrolls active alarms with color-coded severity and an "Acknowledge All" button. When no alarms are active, the top bar can show a **machine status indicator** and **Cycle Start / Reset buttons** (configured in Settings > Reporting > Top Bar Controls).
+"Engineer" here means Engineer or Designer. If the browser loses its live connection to the server, a red **Connection Lost — Attempting to reconnect...** bar appears under the header. This could mean the backend service has stopped, a network cable was disconnected, or the server is restarting after an update. The browser reconnects by itself when the server is available again, and the bar goes away. The alarm banner at the top scrolls active alarms with color-coded severity and an "Acknowledge All" button. When no alarms are active, the top bar can show a **machine status indicator** and **Cycle Start / Reset buttons** (configured in Settings > Reporting > Top Bar Controls).
 
 ---
 
@@ -75,19 +77,28 @@ Screens are the main way to visualize and interact with your process — similar
 | Category | Widget | Description |
 |----------|--------|-------------|
 | **Display** | Status Indicator | Shows a tag's current state with color-coded labels (e.g., Running/Stopped/Faulted) |
-| **Display** | Gauge | Horizontal bar gauge with min/max range and engineering units |
+| **Display** | Light Indicator | A colored lamp for a boolean tag, with on and off colors |
+| **Display** | Gauge | Shows a value against its min/max range, as a bar, dial, ring, vertical bar or number |
 | **Display** | Counter | Large numeric display for counts (good parts, rejects, etc.) |
 | **Display** | Text Value | Displays a tag's value with units and optional "Change value" link |
 | **Display** | Alarm Summary | Embedded list of active alarms |
-| **Display** | Multi-Value | Groups multiple tag values in a single card |
-| **Display** | OEE | Overall Equipment Effectiveness display with availability, performance, quality |
+| **Display** | OEE Display | Overall Equipment Effectiveness display with availability, performance, quality |
+| **Display** | Auto Fill | Lists every tag that has a chosen label, as lamps and values |
 | **Display** | Trend Chart | Embedded historical trend for selected tags with configurable time range and refresh |
+| **Display** | QR Code | Shows a QR code for a tag's value or fixed text |
 | **Display** | ZPL Preview | Renders a ZPL label template (from a tag or static text) as a live image preview |
+| **Display** | Cognex Viewer | Shows a Cognex DataMan reader's status, last read and image (needs the Cognex integration) |
+| **Display** | Zebra Printer | Shows a Zebra printer's status and faults, with optional controls (needs the Zebra integration) |
 | **Input** | Toggle | ON/OFF switch bound to a boolean tag |
-| **Input** | Command Button | Executes a Python script action (e.g., start/stop machine, reset counters) |
+| **Input** | Button | Writes a set value to a tag, or runs a Python script (e.g., start/stop machine, reset counters) |
 | **Input** | Parameter Input | Numeric or text input with validation and range limits |
 | **Input** | Dropdown Select | Select from predefined values to write to a tag |
-| **Layout** | Container | Groups child widgets for organization |
+| **Input** | Control Group | A panel of several toggles, buttons, values, inputs and dropdowns in columns |
+| **Layout** | Text Label | Fixed text, such as a heading or a note |
+| **Layout** | Container | Groups child widgets; can also collapse, or show its widgets as carousel pages |
+| **Layout** | Template | An instance of a saved screen template, with its own tag prefix |
+
+Screens made with earlier versions may also contain a **Multi-Value** widget (several tag values in one card). It still works but is no longer in the palette.
 
 **Writes to the machine.** Input widgets and command-button scripts write through the same checked path. A write to a tag read from a PLC only counts once the PLC confirms it. If the data source is disconnected or the PLC refuses the value, a red message at the bottom of the screen says which tag wasn't written and why, and the widget keeps showing the machine's real value.
 
@@ -114,7 +125,7 @@ In a command-button script, `write_tag(name, value)` writes to the PLC for a PLC
 
 - Press **Ctrl+S** or click **Save** in the toolbar. A yellow dot on the screen name indicates unsaved changes.
 - Click **Save & Exit** to save and return to runtime mode.
-- Every save automatically creates a **version snapshot** for rollback. View version history via the API.
+- Every save automatically creates a **version snapshot**. The version history can be read through the API (`GET /api/screens/{id}/versions`); there is no restore button yet.
 - To discard changes, press **Ctrl+E** or **Escape** while in design mode and confirm.
 
 ### Deleting a Screen
@@ -153,7 +164,7 @@ Data sources define how the HMI communicates with your PLCs and controllers — 
 ### Adding a Data Source
 
 1. Go to **Settings** > **Data Sources** tab.
-2. Click **+ Add Data Source**.
+2. Click **New Data Source**.
 3. Fill in the configuration:
    - **Name** — A descriptive label (e.g., "Packaging Line PLC").
    - **Protocol** — Choose from:
@@ -162,11 +173,11 @@ Data sources define how the HMI communicates with your PLCs and controllers — 
      - **EtherNet/IP** — Host IP, slot number.
      - **MQTT** — Broker address, port, optional credentials, topic prefix.
      - **Simulation** — No configuration needed; generates demo values.
-4. Click **Save**.
+4. Click **Create**.
 
 ### Testing the Connection
 
-1. After saving, click **Test Connection** on the data source row.
+1. After saving, click **Connect** (or **Reconnect**) on the data source row.
 2. The system attempts to connect and reports success or failure.
 3. For OPC-UA, the connection also auto-detects the CODESYS address prefix for tag import.
 
@@ -174,7 +185,7 @@ Data sources define how the HMI communicates with your PLCs and controllers — 
 
 The most direct way to populate tags is to browse them live from an OPC-UA server. This discovers every variable the PLC exposes and lets you import them in bulk — no CSV files or manual entry required.
 
-1. Click **Browse** on a connected OPC-UA data source.
+1. Click the **Browse tags** button on a connected OPC-UA data source.
 2. A browse dialog opens and loads the server's **root-level nodes** (folders and objects).
 3. **Navigate the tree** — click the arrow icon on any folder to expand it and load its children on demand (lazy loading keeps things fast even on servers with thousands of nodes).
 4. **Search** — type in the filter box to find tags by name or address. The filter searches across all loaded nodes. If you need deeper results, click **Full Scan** to load the entire server tree at once.
@@ -368,9 +379,9 @@ Jobs (also called recipes in some HMI systems) define sets of machine setpoints 
 6. When every setting is written, the `$ACTIVE_JOB` system tag is updated with the job name. A partial download doesn't change it.
 7. The action is recorded in the audit trail, including partial downloads.
 
-### Uploading Current Values as a New Job
+### Capturing Current Values as a New Job
 
-- Click **Upload from Machine** to capture the current values of all writable tags and save them as a new job. This is useful for creating a baseline or saving a known-good configuration.
+- Click **Capture from Machine** to capture the current values of all writable tags and save them as a new job. This is useful for creating a baseline or saving a known-good configuration.
 
 ### Job Version History
 
@@ -381,61 +392,49 @@ Jobs (also called recipes in some HMI systems) define sets of machine setpoints 
 
 ## Production Reports
 
-The Reports page provides production analytics with tag-driven data collection and OEE tracking.
+The Reports page computes production metrics on demand from the trend history and alarm history the HMI already records. There are no production runs to start or stop: pick a time range and the page works out the numbers for it.
 
 ### Viewing Reports
 
 1. Navigate to the **Reports** page.
-2. The page displays a unified scrollable layout:
-   - **Summary cards** — Total Runs, Good Count, Reject Count, Average OEE, Yield Rate, and Downtime minutes.
-   - **OEE Trend chart** — OEE, Availability, Performance, and Quality over time with an 85% target reference line.
-   - **Production Volume chart** — Stacked bar chart of good and reject counts per period.
-   - **Downtime Pareto chart** — Bar chart of downtime by reason code with a cumulative percentage line.
-   - **Production Runs table** — All runs with expandable detail panels showing downtime events.
-3. Use the **Day / Week / Month** toggle to change the time-series granularity.
-4. Filter by date range using the preset buttons (7d, 30d, 90d, YTD) or a custom date picker.
-5. Click **Export CSV** to download report data for external analysis.
+2. Choose a tab:
+   - **Live (Last 8 Hours)** — the last 8 hours, refreshed automatically.
+   - **Historical** — any time range. Use the presets (**Today**, **Yesterday**, **Last 7 Days**, **This Week**, **This Month**) or set a start and end date and time. **Granularity** (**Day / Week / Month**) sets the bucket size of the charts.
+3. Both tabs show:
+   - **Summary cards** — Count, Rate (against the target rate), Uptime, Downtime, Idle, and OEE.
+   - **OEE Breakdown** — Availability × Performance × Quality = OEE.
+   - **Time breakdown bar** — uptime (green), downtime (red) and idle (gray) as shares of the time range.
+   - **Downtime periods table** — each downtime period with its faults, start, end, duration and reason code. Exception faults are marked, and their time is capped at 5 minutes.
+4. The **Historical** tab also shows charts: OEE trend, production volume (good and reject counts), machine state over time, and a downtime Pareto by reason code.
+5. Click **Export CSV** to download the report data.
 
-### Starting a Production Run
+### How the Numbers Are Worked Out
 
-1. Click **Start Run** on the Reports page.
-2. Enter a **product name** and optional **target count** and **target rate**.
-3. Click **Start**. If a good count tag is configured in Settings, the current counter value is captured automatically as the baseline.
+- **Count** — how much the **Good Count Tag** (a running counter in the PLC) went up during the time range.
+- **Rejects** — how many times the **Reject Fault Tags** alarmed during the time range.
+- **Downtime** — time when any **critical**-severity alarm was active. A **Downtime Exception Tag** counts as downtime for at most 5 minutes per occurrence; the rest counts as idle.
+- **Uptime** — time when the **Cycling Tag** was true and the machine was not down. With no cycling tag set, all time that isn't downtime counts as uptime.
+- **Idle** — time that is neither uptime nor downtime.
+- **OEE** — Availability (uptime ÷ (uptime + downtime)) × Performance (rate ÷ target rate, at most 100%) × Quality (count ÷ (count + rejects)).
 
-### Stopping a Production Run
+Only tags with **trending enabled** have the history these numbers need.
 
-1. Click the **Stop** button on an active run.
-2. If tag-driven counting is configured, good count is computed automatically as the delta between the current counter value and the start value. You can enter a manual override if needed.
-3. Enter reject count (if not tracked automatically via fault tags) and select a stop reason.
-4. Click **Stop Run**. OEE is calculated server-side as Availability × Performance × Quality.
+### Assigning Reason Codes to Downtime
 
-### Automatic Reject and Downtime Tracking
+1. In the downtime periods table, use the edit action on a period.
+2. Pick a reason code and save.
 
-When configured in Settings > Reporting:
-
-- **Reject fault tags** — Each time a configured fault alarm fires, the reject count for the active run is automatically incremented.
-- **Downtime alarm tags** — When a configured alarm activates, a downtime event is automatically created. When the alarm clears, the event is closed with the duration calculated.
-- Manual downtime entry is still available: click **+ Add Downtime** on a run's detail panel and select a reason code.
-
-### Automatic Shift Scheduling
-
-Instead of starting and stopping runs manually, you can configure automatic shift-based runs:
-
-1. Go to **Settings** > **Reporting** tab.
-2. Under **Shift Mode**, select **Automatic Shifts**.
-3. Use a preset (1-Shift, 2-Shift, 3-Shift) or add shifts manually with name, start time, end time, and optional target count.
-4. The 24-hour timeline bar provides a visual overview of shift coverage.
-5. Click **Save**. The system will automatically start a run at each shift's start time and stop it at the end time.
-6. When in automatic mode, the Reports page shows an "Auto Shifts" badge and the manual Start Run button is hidden.
-7. Manual stop is still allowed for emergencies — the scheduler will restart a run on its next check if the shift is still active.
+The downtime Pareto chart groups downtime by these reason codes. Periods without one show as **Unassigned**.
 
 ### Configuring Production Settings
 
-1. Go to **Settings** > **Reporting** tab.
-2. Configure the **Good Count Tag** — select an integer or float tag that represents a running counter on the PLC. The system uses delta mode (value at stop minus value at start).
-3. Select **Reject Fault Tags** — check alarm-enabled tags that indicate a faulty product. Each alarm activation increments the reject count.
-4. Select **Downtime Alarm Tags** — check alarm-enabled tags that indicate machine downtime. Alarm events auto-create and auto-close downtime records.
-5. Click **Save**.
+1. Go to **Settings** > **Reporting** tab, **Production Tracking** section.
+2. **Cycling Tag** — a boolean tag that is true while the machine is cycling.
+3. **Good Count Tag** — an integer or float tag that counts good parts in the PLC.
+4. **Target Rate** — the rate the machine should run at, used for OEE performance.
+5. **Reject Fault Tags** — alarm-enabled tags that mark a rejected product. Each alarm counts as one reject.
+6. **Downtime Exception Tags** — alarm-enabled fault tags whose downtime is capped at 5 minutes per occurrence.
+7. Click **Save**.
 
 ### Configuring Top Bar Controls
 
@@ -445,18 +444,19 @@ When no alarms are active, the top bar can display a machine status indicator an
 2. **Machine Status Tag** — select a tag whose value represents the machine state (e.g. "Running", "Stopped", "Faulted", "Idle"). The indicator is color-coded: green for running states, red for faulted, yellow for idle, gray for stopped.
 3. **Cycle Start Tag** — select a boolean tag. Pressing the Cycle Start button in the top bar writes `true` to this tag.
 4. **Reset Tag** — select a boolean tag. Pressing the Reset button writes `true` to this tag.
-5. Click **Save**. The controls appear in the top bar immediately (you may need to refresh the page).
+5. **Alarm Scroll Speed** — how fast active alarms scroll across the top bar.
+6. Click **Save**. The controls appear in the top bar immediately (you may need to refresh the page).
 
 If no tags are configured, the top bar remains blank when alarm-free. Each control is independently optional — you can configure just the status indicator, just the buttons, or any combination.
 
 ### Managing Reason Codes
 
-Downtime reason codes are predefined categories used in the downtime Pareto chart and when logging downtime events.
+Downtime reason codes are predefined categories that you assign to downtime periods on the Reports page. The downtime Pareto chart groups downtime by them.
 
 1. Go to **Settings** > **Reporting** tab, scroll to the **Downtime Reason Codes** section.
 2. The system comes seeded with default codes: MECHANICAL, ELECTRICAL, MATERIAL, CHANGEOVER, OPERATOR, PLANNED_MAINTENANCE, QUALITY_HOLD, OTHER.
-3. Click **+ Add Code** to create a new code with an optional category.
-4. Click a row to edit, or use the toggle to activate/deactivate a code.
+3. Click **Add Code** to create a new code with an optional category.
+4. Use a row's buttons to edit, deactivate (or activate) or delete a code.
 5. Deactivated codes are preserved for historical Pareto analysis but no longer appear in dropdown menus.
 
 ---
@@ -467,32 +467,36 @@ Projects bundle your HMI configuration (screens, tags, data sources) into a port
 
 ### Creating a Project
 
-1. Navigate to the **Projects** page.
-2. Click **+ New Project**.
+1. Navigate to the **Projects** page (or use **New Project...** in the header's file menu).
+2. Click **New Project**.
 3. Enter a **name**, **description**, and optional **version** string.
 4. Choose a starting template:
-   - **Empty** — Blank project with no screens or tags.
-   - **Demo** — Pre-configured with sample widgets and simulated tags for testing.
+   - **Blank** — Start fresh with an empty project.
+   - **Demo** — The demo packaging machine with tags, screens, and alarms.
 5. Click **Create**.
+
+The Projects page lists the project files and shows the selected one's screens, tags, data sources and jobs.
 
 ### Exporting a Project
 
-1. Click the **Export** button on a project row.
+1. Select the active project and click **Export** (or use **Export .hmi.json** in the header's file menu).
 2. The system packages all screens, tags, data sources, and settings into a `.hmi.json` file.
 3. Save the file for backup, transfer to another HMI instance, or version control.
+
+For a project that isn't open, **Download** saves its project file.
 
 ### Importing a Project
 
 1. Click **Import** in the page header.
-2. Upload a `.hmi.json` file previously exported from any HMI instance.
-3. Review the import preview showing what will be created.
-4. Click **Import** to apply.
+2. Select a `.hmi.json` file previously exported from any HMI instance.
+3. Choose the import target: **Create new project** or **Import into existing project**. When importing into an existing project, choose **Skip existing** or **Overwrite existing** for items that are already there.
+4. Pick the sections to import, check any dependency warnings, and import.
 
 ### Switching Between Projects
 
-- Click **Load** on a project to make it the active configuration. The current state is replaced with the project's saved state.
-- Click **Save Current State** to snapshot the running configuration back to the active project.
-- Click **Save & Load** to save the current state, then switch to a different project in one operation.
+- Select a project that isn't open and click **Open** to make it the active configuration. The current state is replaced with the project's saved state. If the open project has unsaved changes, the HMI asks whether to save them first.
+- On the active project, click **Save** to write the running configuration back to its project file, **Save As** to save it as a new project, or **Discard Changes** to go back to the last save.
+- **Delete** removes a project file that isn't open.
 
 ### Sharing Projects with Git
 
@@ -520,10 +524,10 @@ Once configured, a **Version Control** panel appears at the bottom of the Projec
 **Typical workflow:**
 
 1. Make changes to your project (edit screens, add tags, etc.).
-2. Click **Save** on the project to write the `.hmi.json` file to disk.
+2. Click **Save** on the active project to write the `.hmi.json` file to disk.
 3. Click **Commit** and enter a message describing what changed.
 4. Click **Push** to share with your team.
-5. Other engineers click **Pull** to get the latest changes, then **Load** the project.
+5. Other engineers click **Pull** to get the latest changes, then **Open** the project.
 
 **Factory deployment:** Clone the projects repo on the factory machine, set `HMI_PROJECTS_DIR`, and pull to get the latest released project. No git UI is needed on the factory machine — a simple `git pull` via script or command line is sufficient.
 
@@ -560,11 +564,11 @@ The Service page provides manual I/O monitoring and equipment actuation for comm
 
 ### I/O Monitor
 
-The top section displays all tags labeled "Input" or "Output" in a live read-only view, split into Input and Output columns. Values update in real time via WebSocket, showing engineering units and enum mappings.
+The **I/O** button in the page header opens and closes a side panel that shows all tags labeled "Input" or "Output" in a live read-only view, split into Input and Output lists. Values update in real time via WebSocket, showing engineering units and enum mappings.
 
 ### Service Controls
 
-Below the I/O monitor, all tags labeled "Service" are grouped by their additional labels and presented as interactive controls:
+The main area lists all tags labeled "Service" are grouped by their additional labels and presented as interactive controls:
 
 - **Momentary** (default) — Press and hold to send `true`, release to send `false`. Used for solenoids, valves, and cylinders.
 - **Toggle** — Click to alternate between `true` and `false`. Used for pumps and motors.
@@ -574,7 +578,7 @@ Below the I/O monitor, all tags labeled "Service" are grouped by their additiona
 
 Engineers can click **Configure** to enter edit mode, where they can:
 - Override the default control mode for individual tags (momentary vs toggle).
-- Reorder controls within groups using arrow buttons.
+- Reorder controls within groups, and the I/O lists, using arrow buttons.
 - Settings are persisted server-side.
 
 > **Note:** Only tags with the "Service", "Input", or "Output" labels appear on this page. Assign labels in Settings > Tags.
@@ -588,6 +592,10 @@ The Support page provides system monitoring, log viewing, and software update ma
 ### Support Dashboard
 
 The first tab shows a customizable support dashboard screen. Designers can add widgets (status indicators, gauges, alarm summaries) to display system health metrics. This screen works like any other HMI screen — enter design mode with Ctrl+E to add and configure widgets.
+
+### System Info
+
+The **System Info** tab shows details that help with remote support: the hostname, network adapters and their IP addresses, disk space, removable drives, and whether TeamViewer is installed and running.
 
 ### Application Logs
 
@@ -609,10 +617,12 @@ The renderer supports text (`^FD`, `^A`, `^FB`), barcodes (Code 128, Code 39), Q
 
 ### Software Update
 
+Supervisors, engineers and designers can apply updates.
+
 1. Switch to the **Software Update** tab.
-2. The page displays current system information: version, platform, uptime, and install path.
+2. The page displays current system information: version, platform, Python version, install type, install path, and uptime.
 3. To apply an update:
-   - Click **Select Update Package** and browse to a deployment archive (`.tar.gz` or `.zip`).
+   - Click **Select Update Package** and browse to a deployment archive (`.tar.gz` or `.zip`). The file browser shows the folders and drives of the machine the HMI server runs on (for example, a USB stick in the panel PC), not the computer your browser is on.
    - The package is validated — the UI shows what's included (backend, frontend, wheels).
    - Click **Apply Update** and confirm.
    - The system applies the update and restarts automatically.
@@ -624,7 +634,7 @@ The renderer supports text (`^FD`, `^A`, `^FB`), barcodes (Code 128, Code 39), Q
 
 ## Configuring Integrations
 
-Integrations connect the HMI to third-party equipment like Zebra label printers, Cognex barcode readers, and FTP file watchers. Each integration runs as a background service that creates "virtual tags" — these appear alongside PLC tags everywhere in the HMI (dashboards, alarms, trends) and update in real time. For example, a Zebra printer integration creates tags like `zebra.status`, `zebra.paper_out`, and `zebra.labels_in_queue`.
+Integrations connect the HMI to third-party equipment like Zebra label printers, Cognex barcode readers, and an FTP hot folder (an FTP server that sends uploaded label files to a Zebra printer). Each integration runs as a background service that creates "virtual tags" — these appear alongside PLC tags everywhere in the HMI (dashboards, alarms, trends) and update in real time. For example, a Zebra printer integration creates tags like `zebra.status`, `zebra.paper_out`, and `zebra.labels_in_queue`.
 
 ### Adding an Integration
 
@@ -657,37 +667,38 @@ The Settings page is the central configuration hub, organized into tabs:
 
 | Tab | Purpose |
 |-----|---------|
-| **Branding** | Customize the application title, navigation title, favicon, and accent color theme |
-| **Preferences** | User display preferences (theme, accent color) |
+| **Preferences** | Themes (light and dark, plus custom themes), branding (site title, navigation title, favicon, accent color), and defaults for new screens (layout mode and target resolution) |
 | **Tags** | Create, edit, delete, and bulk-manage data points. Configure data types, addresses, alarms, trending, simulation, and enum mappings |
 | **Data Sources** | Add and configure PLC connections (OPC-UA, Modbus, EtherNet/IP, MQTT, Simulation) with test and browse capabilities |
-| **Integrations** | Manage third-party equipment connections (printers, scanners, file watchers) |
-| **Reporting** | Configure shift schedules (manual or automatic), tag bindings for production tracking, top bar machine controls, and manage downtime reason codes |
-| **Users** | Create and manage user accounts, set roles and credentials |
+| **Integrations** | Manage third-party equipment connections (printers, barcode readers, FTP hot folder) |
+| **Reporting** | Tag bindings for production tracking, top bar machine controls and alarm scroll speed, and downtime reason codes |
+| **Users** | Create and delete user accounts |
 | **Audit Trail** | Browse all configuration changes with timestamps, usernames, actions, and source IPs. Filter and export to CSV |
+| **System** | System information (HMI and PLC program version, platform, install type and path, database, uptime) and the PLC version tag setting |
 
 ---
 
 ## Managing Users
 
-User management requires the **Supervisor** role or higher. Go to **Settings** > **Users**.
+User management in the app requires the **Engineer** or **Designer** role. Go to **Settings** > **Users**. (Through the API, supervisors can also list, create and edit users.)
 
 ### Adding a User
 
-1. Click **+ Add User**.
-2. Enter **username**, **display name**, and **password** (or PIN for operator/supervisor roles).
-3. Select a **role**:
+1. Fill in the **Create User** form at the top of the page.
+2. Enter **username**, **display name**, and **password / PIN**.
+3. Select a **login mode**: **Password** or **PIN**.
+4. Select a **role**:
    - **Operator** — View dashboards, acknowledge alarms, view trends/reports.
    - **Supervisor** — All operator abilities + manage jobs, view users.
    - **Engineer** — All supervisor abilities + configure tags, data sources, alarms.
    - **Designer** — All engineer abilities + create and edit screens.
-4. Click **Save**.
+5. Click **Create**.
 
-### Editing or Disabling a User
+### Deleting a User
 
-- Click a user row to edit their display name, password, or role.
-- Toggle the **Active** flag to disable a user without deleting them.
-- Delete a user permanently from the edit dialog (requires Engineer role).
+- The user list shows each account's username, display name, role and whether it is active.
+- Click a user's trash icon to delete the account permanently. You can't delete yourself.
+- Editing an existing user (display name, password, role or active flag) isn't available in the Settings page yet; it can be done through the API (`PUT /api/users/{id}`).
 
 ---
 
