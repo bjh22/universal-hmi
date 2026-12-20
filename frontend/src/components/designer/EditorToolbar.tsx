@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import {
-  Undo2, Redo2, Save, Grid3x3, ZoomIn, ZoomOut, Magnet, Monitor,
+  Undo2, Redo2, Save, Grid3x3, ZoomIn, ZoomOut, Magnet, Monitor, Maximize,
 } from 'lucide-react';
 import type { GridSettings } from '../../hooks/useDesignMode';
 import type { LayoutMode, ScreenResolution } from '../../types';
@@ -22,6 +22,8 @@ interface Props {
   onDiscard: () => void;
   onGridSettingsChange: (settings: Partial<GridSettings>) => void;
   onZoomChange: (zoom: number) => void;
+  /** Zoom so the whole fixed resolution canvas is in view */
+  onFitZoom?: () => void;
   onResolutionChange?: (resolution: ScreenResolution) => void;
 }
 
@@ -32,7 +34,7 @@ export function EditorToolbar({
   screenName, dirty, canUndo, canRedo, gridSettings, zoom,
   layoutMode, targetResolution,
   onUndo, onRedo, onSave, onSaveAndExit, onDiscard,
-  onGridSettingsChange, onZoomChange, onResolutionChange,
+  onGridSettingsChange, onZoomChange, onFitZoom, onResolutionChange,
 }: Props) {
   const isAbsolute = layoutMode === 'absolute';
   const gridSizes = isAbsolute ? ABS_GRID_SIZES : GRID_SIZES;
@@ -90,7 +92,7 @@ export function EditorToolbar({
       {isAbsolute && (
         <ToolbarButton
           icon={Magnet}
-          title={gridSettings.snap ? 'Disable snap' : 'Enable snap'}
+          title={gridSettings.snap ? 'Disable snap (or hold Alt while dragging)' : 'Enable snap'}
           onClick={() => onGridSettingsChange({ snap: !gridSettings.snap })}
           active={gridSettings.snap}
         />
@@ -173,9 +175,12 @@ export function EditorToolbar({
       <div className="w-px h-5 bg-slate-700" />
 
       {/* Zoom */}
-      <ToolbarButton icon={ZoomOut} title="Zoom out" onClick={() => onZoomChange(zoom - 0.1)} disabled={zoom <= 0.5} />
+      <ToolbarButton icon={ZoomOut} title="Zoom out" onClick={() => onZoomChange(zoom - 0.1)} disabled={zoom <= 0.25} />
       <span className="text-xs text-slate-400 min-w-[3rem] text-center">{Math.round(zoom * 100)}%</span>
       <ToolbarButton icon={ZoomIn} title="Zoom in" onClick={() => onZoomChange(zoom + 0.1)} disabled={zoom >= 2} />
+      {isAbsolute && onFitZoom && (
+        <ToolbarButton icon={Maximize} title="Fit canvas in view" onClick={onFitZoom} />
+      )}
 
       <div className="flex-1" />
 

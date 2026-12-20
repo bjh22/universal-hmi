@@ -7,6 +7,11 @@
  * selecting multiple widgets by dragging on empty space, right-click context
  * menus, and alignment/distribution tools for multi-selection.
  *
+ * On fixed resolution (absolute) screens the designer also supports: dragging a
+ * multi-selection as a group, resizing from any edge or corner, holding Alt to
+ * move or resize without snapping, a live position/size readout while dragging,
+ * and widgets kept inside the canvas.
+ *
  * Two layout modes are supported:
  *   - Grid mode: uses a 12-column responsive CSS grid (like Bootstrap/Tailwind
  *     grid), where widget positions are in column/row units. Good for layouts
@@ -28,11 +33,16 @@ import type { Widget, TagValue, AlarmData, LayoutMode, ScreenResolution } from '
 import type { GridSettings } from '../../hooks/useDesignMode';
 import { CONTAINER_INNER_GRID } from '../../hooks/useDesignMode';
 import type { ReparentPlacement } from '../../hooks/useDesignMode';
+import { withContainerChildren } from '../../hooks/useDesignMode';
+import {
+  groupDragDelta, resizeBox, resizeCursor, RESIZE_DIRS, type Box, type ResizeDir,
+} from '../../lib/absoluteGeometry';
 import {
   findDropContainer, placeInContainer, placeInGrid, pxToSpan, snapTo,
   type DropContainer, type GridMetrics,
 } from '../../lib/designerDrop';
 import { WidgetRenderer } from '../widgets/WidgetRenderer';
+import { FALLBACK_ABSOLUTE_RESOLUTION } from './resolutionPresets';
 
 interface ContextMenuState {
   x: number;
@@ -53,6 +63,26 @@ interface DragState {
   wPx: number;
   hPx: number;
   pointerId: number;
+  /** Fixed resolution screens: every widget that moves with this drag (the
+   *  selection plus children of selected containers), at its starting position. */
+  group: Array<Box & { id: string }>;
+  /** Ids of the selected widgets in the drag (kept on the canvas) */
+  anchorIds: Set<string>;
+  /** Pressed on a widget that was already part of a multi-selection: a click
+   *  without dragging selects just that widget. */
+  selectOnClick: boolean;
+}
+
+interface ResizeState {
+  id: string;
+  startX: number;
+  startY: number;
+  origX: number;
+  origY: number;
+  origW: number;
+  origH: number;
+  pointerId: number;
+  dir: ResizeDir;
 }
 
 /** Size of a widget being dropped from the palette. */
@@ -82,6 +112,8 @@ export interface DesignCanvasHandle {
   clearDrop: () => void;
   /** Returns null when the pointer is outside the canvas */
   locateDrop: (clientX: number, clientY: number, size: DropSize) => DropLocation | null;
+  /** Zoom that fits the whole fixed resolution canvas in view, or null */
+  fitZoom: () => number | null;
 }
 
 interface MarqueeState {
@@ -106,6 +138,10 @@ interface Props {
   onClearSelection: () => void;
   onMoveWidget: (id: string, x: number, y: number) => void;
   onResizeWidget: (id: string, w: number, h: number) => void;
+  /** Fixed resolution screens: move several widgets at once (group drag) */
+  onMoveWidgets?: (positions: Array<{ id: string; x: number; y: number }>) => void;
+  /** Fixed resolution screens: set position and size together (edge resize) */
+  onSetWidgetBounds?: (id: string, box: Box) => void;
   /** Move a widget into a container (parentId) or out of one (undefined) */
   onReparentWidget?: (id: string, parentId: string | undefined, place: ReparentPlacement) => void;
   /** A drag or resize starts / ends, so it can be undone as one step */
@@ -157,25 +193,83 @@ function ResizeHandle({ onPointerDown }: { onPointerDown: (e: React.PointerEvent
   );
 }
 
+/** Where each edge/corner handle sits, and how its visible square is placed in
+ *  its touch area (handles sit inside the widget, which clips its content). */
+const HANDLE_LAYOUT: Record<ResizeDir, { box: React.CSSProperties; dot: string }> = {
+  n: { box: { top: 0, left: '50%', marginLeft: -12, width: 24, height: 16 }, dot: 'items-start justify-center' },
+  s: { box: { bottom: 0, left: '50%', marginLeft: -12, width: 24, height: 16 }, dot: 'items-end justify-center' },
+  e: { box: { right: 0, top: '50%', marginTop: -12, width: 16, height: 24 }, dot: 'items-center justify-end' },
+  w: { box: { left: 0, top: '50%', marginTop: -12, width: 16, height: 24 }, dot: 'items-center justify-start' },
+  ne: { box: { top: 0, right: 0, width: 24, height: 24 }, dot: 'items-start justify-end' },
+  nw: { box: { top: 0, left: 0, width: 24, height: 24 }, dot: 'items-start justify-start' },
+  se: { box: { bottom: 0, right: 0, width: 28, height: 28 }, dot: 'items-end justify-end' },
+  sw: { box: { bottom: 0, left: 0, width: 24, height: 24 }, dot: 'items-end justify-start' },
+};
+
+/** Edge and corner handles for resizing on fixed resolution screens. */
+function ResizeHandles({ onPointerDown }: { onPointerDown: (e: React.PointerEvent, dir: ResizeDir) => void }) {
+  // Edges first so the corners win where they overlap on small widgets
+  const order: ResizeDir[] = ['n', 's', 'e', 'w', ...RESIZE_DIRS.filter(d => d.length === 2)];
+  return (
+    <>
+      {order.map(dir => (
+        <div
+          key={dir}
+          data-resize-handle={dir}
+          className={`absolute flex ${HANDLE_LAYOUT[dir].dot}`}
+          style={{ ...HANDLE_LAYOUT[dir].box, zIndex: 20, touchAction: 'none', cursor: resizeCursor(dir) }}
+          onPointerDown={e => onPointerDown(e, dir)}
+        >
+          <div className={`bg-blue-500 ring-1 ring-slate-900 ${dir === 'se' ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'}`} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Page arrows shown on a carousel container while designing. */
+function CarouselPager({ page, pageCount, onChange }: { page: number; pageCount: number; onChange: (page: number) => void }) {
+  return (
+    <div className="absolute bottom-1 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 bg-slate-900/80 rounded-full px-2 py-1 pointer-events-auto"
+      onPointerDown={e => e.stopPropagation()}>
+      <button type="button" className="text-slate-400 hover:text-white" title="Previous page"
+        onClick={e => { e.stopPropagation(); onChange((page - 1 + pageCount) % pageCount); }}>
+        <ChevronLeft size={12} />
+      </button>
+      <span className="text-[10px] text-slate-300 select-none">
+        {page + 1} / {pageCount}
+      </span>
+      <button type="button" className="text-slate-400 hover:text-white" title="Next page"
+        onClick={e => { e.stopPropagation(); onChange((page + 1) % pageCount); }}>
+        <ChevronRight size={12} />
+      </button>
+    </div>
+  );
+}
+
+function pageOf(w: Widget): number {
+  return ((w.props as Record<string, unknown>).page as number) ?? 0;
+}
+
 export function DesignCanvas({
   widgets, tagValues, alarms = [], selectedIds, lockedIds, gridSettings, zoom,
   layoutMode, targetResolution,
   onSelect, onSelectMultiple, onClearSelection, onMoveWidget, onResizeWidget,
-  onReparentWidget, onBeginInteraction, onEndInteraction, ref,
+  onMoveWidgets, onSetWidgetBounds, onReparentWidget, onBeginInteraction, onEndInteraction, ref,
   onCopy, onCut, onPaste, onDuplicate, onDelete,
   onBringToFront, onSendToBack, onBringForward, onSendBackward,
   onToggleLock, onSelectAll, onSaveAsTemplate, onAlign, onDistribute,
 }: Props) {
   const isAbsolute = layoutMode === 'absolute';
+  const canvasSize = targetResolution ?? FALLBACK_ABSOLUTE_RESOLUTION;
+  const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const absRef = useRef<HTMLDivElement>(null);
   // Elements of the container widgets on screen, for finding the drop target
   const containerEls = useRef<Map<string, HTMLDivElement>>(new Map());
   const [dragging, setDragging] = useState<DragState | null>(null);
-  const [resizing, setResizing] = useState<{
-    id: string; startX: number; startY: number; origW: number; origH: number; pointerId: number;
-  } | null>(null);
+  const [resizing, setResizing] = useState<ResizeState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const [designerPageMap, setDesignerPageMap] = useState<Record<string, number>>({});
@@ -231,8 +325,9 @@ export function DesignCanvas({
     const parentId = opts.isContainer ? null : containerAt(clientX, clientY);
     if (isAbsolute) {
       const step = gridSettings.snap ? gridSettings.cellSize : 1;
-      const x = Math.max(0, snapTo((clientX - r.left) / zoom - grabX, step));
-      const y = Math.max(0, snapTo((clientY - r.top) / zoom - grabY, step));
+      // Keep the new widget on the canvas
+      const x = Math.max(0, Math.min(canvasSize.width - opts.wPx, snapTo((clientX - r.left) / zoom - grabX, step)));
+      const y = Math.max(0, Math.min(canvasSize.height - opts.hPx, snapTo((clientY - r.top) / zoom - grabY, step)));
       return { parentId: parentId ?? undefined, x, y, w: opts.wPx, h: opts.hPx, page: parentId ? carouselPageFor(parentId) : undefined };
     }
     if (parentId) {
@@ -247,16 +342,26 @@ export function DesignCanvas({
     if (!grid) return null;
     const place = placeInGrid({ clientX, clientY, grabX, grabY, wCols: opts.wCols, hRows: opts.hRows, grid });
     return { parentId: undefined, ...place };
-  }, [isAbsolute, containerAt, zoom, gridSettings, carouselPageFor, gridMetrics]);
+  }, [isAbsolute, containerAt, zoom, gridSettings, carouselPageFor, gridMetrics, canvasSize]);
 
-  // Used by the widget palette while it drags a new widget over the canvas
+  // Used by the widget palette while it drags a new widget over the canvas,
+  // and by the toolbar's Fit button
   useImperativeHandle(ref, () => ({
     previewDrop: (clientX: number, clientY: number, isContainer: boolean) => {
       setDropTargetId(isContainer ? null : containerAt(clientX, clientY));
     },
     clearDrop: () => setDropTargetId(null),
     locateDrop,
-  }), [containerAt, locateDrop]);
+    fitZoom: () => {
+      const el = scrollRef.current;
+      if (!el || !isAbsolute) return null;
+      // Leave room for the scroll area's padding (p-4) and the align bar
+      const availW = el.clientWidth - 40;
+      const availH = el.clientHeight - 40 - (selectedIds.size > 1 ? 52 : 0);
+      if (availW <= 0 || availH <= 0) return null;
+      return Math.floor(Math.min(availW / canvasSize.width, availH / canvasSize.height, 2) * 100) / 100;
+    },
+  }), [containerAt, locateDrop, isAbsolute, canvasSize.width, canvasSize.height, selectedIds.size]);
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return; // left click / touch / pen tip only
@@ -278,28 +383,56 @@ export function DesignCanvas({
   };
 
   const dragStartedRef = useRef(false);
+  // Mirrors dragStartedRef for rendering (the position readout)
+  const [dragMoved, setDragMoved] = useState(false);
   const handleWidgetPointerDown = (e: React.PointerEvent<HTMLDivElement>, widget: Widget) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     setContextMenu(null);
-    onSelect(widget.id, e.shiftKey);
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const alreadySelected = selectedIds.has(widget.id);
+    // Pressing a widget that is already part of the selection keeps the
+    // selection, so the whole group can be dragged on fixed resolution screens.
+    const keepGroup = isAbsolute && alreadySelected && !additive && selectedIds.size > 1;
+    let nextSelection: Set<string>;
+    if (keepGroup) {
+      nextSelection = selectedIds;
+    } else {
+      onSelect(widget.id, additive);
+      if (additive) {
+        nextSelection = new Set(selectedIds);
+        if (alreadySelected) nextSelection.delete(widget.id); else nextSelection.add(widget.id);
+      } else {
+        nextSelection = new Set([widget.id]);
+      }
+    }
+    // Shift/Ctrl-click that removed the widget from the selection: nothing to drag
+    if (!nextSelection.has(widget.id)) return;
     if (lockedIds.has(widget.id)) return;
     const rect = e.currentTarget.getBoundingClientRect();
+    const movable = new Set([...nextSelection].filter(id => !lockedIds.has(id)));
+    const group = isAbsolute
+      ? withContainerChildren(widgets, movable).map(w => ({ id: w.id, x: w.x, y: w.y, w: w.w, h: w.h }))
+      : [];
     onBeginInteraction?.();
     dragStartedRef.current = false;
     setDragging({
       id: widget.id, startX: e.clientX, startY: e.clientY, origCol: widget.x, origRow: widget.y,
       grabX: (e.clientX - rect.left) / zoom, grabY: (e.clientY - rect.top) / zoom,
       wPx: rect.width / zoom, hPx: rect.height / zoom, pointerId: e.pointerId,
+      group, anchorIds: movable, selectOnClick: keepGroup,
     });
   };
 
-  const handleResizePointerDown = (e: React.PointerEvent, widget: Widget) => {
+  const handleResizePointerDown = (e: React.PointerEvent, widget: Widget, dir: ResizeDir = 'se') => {
     e.stopPropagation();
     e.preventDefault();
     if (lockedIds.has(widget.id)) return;
     onBeginInteraction?.();
-    setResizing({ id: widget.id, startX: e.clientX, startY: e.clientY, origW: widget.w, origH: widget.h, pointerId: e.pointerId });
+    setResizing({
+      id: widget.id, startX: e.clientX, startY: e.clientY,
+      origX: widget.x, origY: widget.y, origW: widget.w, origH: widget.h, pointerId: e.pointerId, dir,
+    });
   };
 
   // Context menu
@@ -339,21 +472,26 @@ export function DesignCanvas({
         if (!dragStartedRef.current) {
           if (Math.hypot(e.clientX - dragging.startX, e.clientY - dragging.startY) < DRAG_THRESHOLD) return;
           dragStartedRef.current = true;
+          setDragMoved(true);
         }
         const dragWidget = widgets.find(w => w.id === dragging.id);
         if (isAbsolute) {
-          const dx = (e.clientX - dragging.startX) / zoom;
-          const dy = (e.clientY - dragging.startY) / zoom;
-          let newX = dragging.origCol + dx;
-          let newY = dragging.origRow + dy;
-          if (gridSettings.snap) {
-            const snapSize = gridSettings.cellSize;
-            newX = Math.round(newX / snapSize) * snapSize;
-            newY = Math.round(newY / snapSize) * snapSize;
+          // Hold Alt to place freely without snapping
+          const step = gridSettings.snap && !e.altKey ? gridSettings.cellSize : 1;
+          const anchor = dragging.group.find(g => g.id === dragging.id)
+            ?? { x: dragging.origCol, y: dragging.origRow, w: dragging.wPx, h: dragging.hPx };
+          const d = groupDragDelta({
+            anchor, step,
+            rawDx: (e.clientX - dragging.startX) / zoom,
+            rawDy: (e.clientY - dragging.startY) / zoom,
+            boxes: dragging.group.filter(g => dragging.anchorIds.has(g.id)),
+            bounds: canvasSize,
+          });
+          if (onMoveWidgets && dragging.group.length > 0) {
+            onMoveWidgets(dragging.group.map(g => ({ id: g.id, x: g.x + d.dx, y: g.y + d.dy })));
+          } else {
+            onMoveWidget(dragging.id, dragging.origCol + d.dx, dragging.origRow + d.dy);
           }
-          newX = Math.max(0, Math.round(newX));
-          newY = Math.max(0, Math.round(newY));
-          onMoveWidget(dragging.id, newX, newY);
         } else {
           // Check if this is a container child — use pixel-based movement with fine snapping
           if (dragWidget?.parentId) {
@@ -375,26 +513,25 @@ export function DesignCanvas({
             onMoveWidget(dragging.id, newCol, newRow);
           }
         }
-        // Highlight the container the widget would drop into
-        if (dragWidget && dragWidget.type !== 'container' && onReparentWidget) {
+        // Highlight the container the widget would drop into (single widget drags only)
+        if (dragWidget && dragWidget.type !== 'container' && onReparentWidget && dragging.anchorIds.size <= 1) {
           const target = containerAt(e.clientX, e.clientY, dragWidget.id);
           setDropTargetId(target && target !== dragWidget.parentId ? target : null);
         }
       }
       if (resizing) {
         if (isAbsolute) {
-          const dx = (e.clientX - resizing.startX) / zoom;
-          const dy = (e.clientY - resizing.startY) / zoom;
-          let newW = resizing.origW + dx;
-          let newH = resizing.origH + dy;
-          if (gridSettings.snap) {
-            const snapSize = gridSettings.cellSize;
-            newW = Math.round(newW / snapSize) * snapSize;
-            newH = Math.round(newH / snapSize) * snapSize;
-          }
-          newW = Math.max(40, Math.round(newW));
-          newH = Math.max(40, Math.round(newH));
-          onResizeWidget(resizing.id, newW, newH);
+          const step = gridSettings.snap && !e.altKey ? gridSettings.cellSize : 1;
+          const box = resizeBox(
+            { x: resizing.origX, y: resizing.origY, w: resizing.origW, h: resizing.origH },
+            resizing.dir,
+            (e.clientX - resizing.startX) / zoom,
+            (e.clientY - resizing.startY) / zoom,
+            step,
+            canvasSize,
+          );
+          if (onSetWidgetBounds) onSetWidgetBounds(resizing.id, box);
+          else onResizeWidget(resizing.id, box.w, box.h);
         } else {
           // Check if resizing a container child — use pixel-based resize
           const resizeWidget = widgets.find(w => w.id === resizing.id);
@@ -441,17 +578,30 @@ export function DesignCanvas({
     // On release, put the dragged widget into the container under the pointer,
     // or take it out of its container when dropped outside any container.
     const finishDrag = (e: PointerEvent) => {
-      if (!dragging || !dragStartedRef.current || !onReparentWidget) return;
+      if (!dragging) return;
+      // A click (no drag) on a widget of a multi-selection selects just that widget
+      if (!dragStartedRef.current) {
+        if (dragging.selectOnClick) onSelect(dragging.id);
+        return;
+      }
+      if (!onReparentWidget || dragging.anchorIds.size > 1) return;
       const w = widgets.find(ww => ww.id === dragging.id);
       if (!w || w.type === 'container') return;
       const target = containerAt(e.clientX, e.clientY, w.id);
       if (target === (w.parentId ?? null)) return;
       if (isAbsolute) {
         // Fixed resolution screens keep canvas pixels, so only the parent changes
-        const step = gridSettings.snap ? gridSettings.cellSize : 1;
-        const x = Math.max(0, Math.round(snapTo(dragging.origCol + (e.clientX - dragging.startX) / zoom, step)));
-        const y = Math.max(0, Math.round(snapTo(dragging.origRow + (e.clientY - dragging.startY) / zoom, step)));
-        onReparentWidget(w.id, target ?? undefined, { x, y, page: target ? carouselPageFor(target) : undefined });
+        const step = gridSettings.snap && !e.altKey ? gridSettings.cellSize : 1;
+        const anchor = { x: dragging.origCol, y: dragging.origRow, w: w.w, h: w.h };
+        const d = groupDragDelta({
+          anchor, step,
+          rawDx: (e.clientX - dragging.startX) / zoom,
+          rawDy: (e.clientY - dragging.startY) / zoom,
+          boxes: [anchor], bounds: canvasSize,
+        });
+        onReparentWidget(w.id, target ?? undefined, {
+          x: anchor.x + d.dx, y: anchor.y + d.dy, page: target ? carouselPageFor(target) : undefined,
+        });
         return;
       }
       if (target) {
@@ -532,6 +682,7 @@ export function DesignCanvas({
       setDragging(null);
       setResizing(null);
       setDropTargetId(null);
+      setDragMoved(false);
     };
 
     window.addEventListener('pointermove', handlePointerMove);
@@ -544,9 +695,15 @@ export function DesignCanvas({
       window.removeEventListener('pointercancel', handlePointerCancel);
     };
   }, [dragging, resizing, marquee, zoom, getColWidth, onMoveWidget, onResizeWidget, onSelectMultiple, widgets, isAbsolute, gridSettings,
-    containerAt, carouselPageFor, gridMetrics, onReparentWidget, onEndInteraction]);
+    containerAt, carouselPageFor, gridMetrics, onReparentWidget, onEndInteraction, onMoveWidgets, onSetWidgetBounds, onSelect, canvasSize]);
 
   const hasMultipleSelected = selectedIds.size > 1;
+
+  const widgetById = useMemo(() => new Map(widgets.map(w => [w.id, w])), [widgets]);
+
+  // Live position/size of the widget being dragged or resized (fixed resolution screens)
+  const readoutId = isAbsolute ? (resizing?.id ?? (dragging && dragMoved ? dragging.id : null)) : null;
+  const readout = readoutId ? widgetById.get(readoutId) ?? null : null;
 
   // Memoize grid overlay style to avoid recalculating CSS gradient on every render
   const gridStyle = useMemo(() => ({
@@ -558,7 +715,7 @@ export function DesignCanvas({
   }), [gridSettings.cellSize]);
 
   return (
-    <div className="flex-1 overflow-auto bg-slate-950 p-4 flex flex-col select-none touch-manipulation">
+    <div ref={scrollRef} className="flex-1 overflow-auto bg-slate-950 p-4 flex flex-col select-none touch-manipulation">
       {/* Alignment toolbar - shows when multiple selected */}
       {hasMultipleSelected && (
         <div className="flex items-center gap-1 mb-2 px-1">
@@ -609,14 +766,22 @@ export function DesignCanvas({
               data-canvas-absolute
               className="relative bg-slate-900 ring-1 ring-slate-700 rounded"
               style={{
-                width: targetResolution?.width ?? 1920,
-                height: targetResolution?.height ?? 1080,
+                width: canvasSize.width,
+                height: canvasSize.height,
               }}
             >
               {widgets.map((w, index) => {
+                // Children of a carousel container show only on the page being edited
+                const parent = w.parentId ? widgetById.get(w.parentId) : undefined;
+                if (parent && (parent.props as Record<string, unknown>).containerMode === 'carousel'
+                  && pageOf(w) !== (designerPageMap[parent.id] ?? 0)) return null;
                 const isSelected = selectedIds.has(w.id);
                 const isLocked = lockedIds.has(w.id);
                 const isDropTarget = dropTargetId === w.id;
+                const isCarousel = w.type === 'container' && (w.props as Record<string, unknown>).containerMode === 'carousel';
+                const carouselPageCount = isCarousel
+                  ? Math.max(1, widgets.reduce((max, c) => (c.parentId === w.id ? Math.max(max, pageOf(c) + 1) : max), 0))
+                  : 0;
                 return (
                   <div
                     key={w.id}
@@ -643,15 +808,36 @@ export function DesignCanvas({
                         <Lock size={10} className="text-white" />
                       </div>
                     )}
-                    {isSelected && !isLocked && (
-                      <ResizeHandle onPointerDown={e => handleResizePointerDown(e, w)} />
+                    {isSelected && !isLocked && selectedIds.size === 1 && (
+                      <ResizeHandles onPointerDown={(e, dir) => handleResizePointerDown(e, w, dir)} />
                     )}
                     <div className="h-full pointer-events-none">
                       <WidgetRenderer widget={w} tagValues={tagValues} alarms={alarms} />
                     </div>
+                    {isCarousel && (
+                      <CarouselPager
+                        page={Math.min(designerPageMap[w.id] ?? 0, carouselPageCount - 1)}
+                        pageCount={carouselPageCount}
+                        onChange={page => setDesignerPageMap(prev => ({ ...prev, [w.id]: page }))}
+                      />
+                    )}
                   </div>
                 );
               })}
+              {/* Position / size readout while dragging or resizing */}
+              {readout && (
+                <div
+                  data-testid="designer-readout"
+                  className="absolute pointer-events-none px-1.5 py-0.5 rounded bg-blue-600 text-white text-[11px] font-mono whitespace-nowrap shadow"
+                  style={{
+                    left: readout.x,
+                    top: readout.y >= 24 ? readout.y - 22 : readout.y + readout.h + 4,
+                    zIndex: widgets.length + 40,
+                  }}
+                >
+                  {readout.x}, {readout.y} · {readout.w} × {readout.h}
+                </div>
+              )}
             </div>
           ) : (
             /* CSS Grid layout */
@@ -709,20 +895,11 @@ export function DesignCanvas({
                     </div>
                     {/* Carousel page navigator (design mode) */}
                     {isCarousel && (
-                      <div className="absolute bottom-1 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 bg-slate-900/80 rounded-full px-2 py-1 pointer-events-auto"
-                        onPointerDown={e => e.stopPropagation()}>
-                        <button type="button" className="text-slate-400 hover:text-white"
-                          onClick={e => { e.stopPropagation(); setDesignerPageMap(prev => ({ ...prev, [w.id]: ((prev[w.id] ?? 0) - 1 + carouselPageCount) % carouselPageCount })); }}>
-                          <ChevronLeft size={12} />
-                        </button>
-                        <span className="text-[10px] text-slate-300 select-none">
-                          {(activePage ?? 0) + 1} / {carouselPageCount}
-                        </span>
-                        <button type="button" className="text-slate-400 hover:text-white"
-                          onClick={e => { e.stopPropagation(); setDesignerPageMap(prev => ({ ...prev, [w.id]: ((prev[w.id] ?? 0) + 1) % carouselPageCount })); }}>
-                          <ChevronRight size={12} />
-                        </button>
-                      </div>
+                      <CarouselPager
+                        page={activePage ?? 0}
+                        pageCount={carouselPageCount}
+                        onChange={page => setDesignerPageMap(prev => ({ ...prev, [w.id]: page }))}
+                      />
                     )}
                     {/* Render container children with pixel-based positioning inside the container */}
                     {children.map((child) => {

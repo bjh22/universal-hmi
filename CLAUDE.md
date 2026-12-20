@@ -142,7 +142,7 @@ The full endpoint catalog lives in [DEVELOPER.md → API Reference](DEVELOPER.md
 
 - **API client:** `lib/api.ts` — centralized fetch wrapper with JWT Bearer headers
 - **WebSocket:** `useWebSocket` hook — auto-reconnect, maintains `tagValues` and `alarms` state
-- **Screen designer:** `useDesignMode` hook — full editor state machine (widgets, selection, undo/redo with useState for reactivity, clipboard, z-order, alignment/distribute, locking, zoom 0.5x-2x)
+- **Screen designer:** `useDesignMode` hook — full editor state machine (widgets, selection, undo/redo with useState for reactivity, clipboard, z-order, alignment/distribute, locking, zoom 0.25x-2x, arrow-key nudge). New screens default to absolute layout; absolute-mode move/resize math lives in `lib/absoluteGeometry.ts`
 - **Widget system:** `WidgetRenderer` dispatches by `widget.type`. Types: `status_indicator`, `gauge`, `counter`, `toggle`, `command_button`, `parameter_input`, `text_label`, `text_value`, `alarm_summary`, `multi_value`, `dropdown_select`, `oee`, `trend`, `zpl_preview`
 - **Tag binding:** Widgets bind to tags by name. `TagPicker` component provides searchable dropdown
 - **Visibility/Enabled:** Widgets support `visible`, `visibleTag`, `visibleRoles`, `enabled`, `enabledTag`, `enabledRoles` for conditional runtime rendering. Conditions can be combined — tag-based and role-based conditions on the same property are AND-ed.
@@ -228,3 +228,5 @@ users, tags, tag_templates, data_sources, alarms, alarm_history, trends, screens
 - `Ctrl+Shift+]` / `Ctrl+Shift+[` — Bring to front / Send to back
 - `Delete` — Delete selected (Shift+Delete skips confirm)
 - `Escape` — Clear selection
+- Arrow keys — Nudge selection (absolute: 1px, Shift = grid step; grid: one cell)
+- `Alt` while dragging/resizing — no snap (absolute)

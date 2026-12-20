@@ -71,6 +71,8 @@ interface Props {
   widget: Widget | null;
   widgets: Widget[];
   layoutMode: LayoutMode;
+  /** How many widgets are selected (the panel edits one at a time) */
+  selectionCount?: number;
   onUpdateProps: (id: string, props: Record<string, unknown>) => void;
   onUpdateWidget: (id: string, patch: Partial<Widget>) => void;
   onDelete: () => void;
@@ -99,8 +101,22 @@ function LabelPicker({ value, onChange }: { value: string; onChange: (label: str
   );
 }
 
-export function PropertyPanel({ widget, widgets, layoutMode, onUpdateProps, onUpdateWidget, onDelete, locked, onToggleLock }: Props) {
+export function PropertyPanel({ widget, widgets, layoutMode, selectionCount = 0, onUpdateProps, onUpdateWidget, onDelete, locked, onToggleLock }: Props) {
   const isAbsolute = layoutMode === 'absolute';
+  if (!widget && selectionCount > 1) {
+    return (
+      <div className="w-64 bg-slate-900 border-l border-slate-700 p-4 shrink-0" data-testid="multi-select-panel">
+        <div className="text-xs font-semibold text-slate-300 mb-3">{selectionCount} widgets selected</div>
+        <ul className="text-[11px] text-slate-500 space-y-1.5 list-disc pl-4">
+          <li>Use the Align and Distribute buttons above the canvas.</li>
+          {isAbsolute && <li>Drag any selected widget to move them together.</li>}
+          <li>{isAbsolute ? 'Arrow keys move 1 px; Shift + arrow moves one grid step.' : 'Arrow keys move one cell.'}</li>
+          {isAbsolute && <li>Hold Alt while dragging to ignore snap.</li>}
+          <li>Click one widget to edit its properties.</li>
+        </ul>
+      </div>
+    );
+  }
   if (!widget) {
     return (
       <div className="w-64 bg-slate-900 border-l border-slate-700 p-4 shrink-0">

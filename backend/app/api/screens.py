@@ -5,6 +5,7 @@ Screens contain widget layouts stored as JSON. Only users with the
 """
 
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -29,7 +30,8 @@ class ScreenCreate(BaseModel):
     name: str
     slug: str
     layout: list = []
-    layout_mode: str = "grid"
+    # New screens use fixed pixel positions (absolute) unless asked for the grid.
+    layout_mode: Literal["absolute", "grid"] = "absolute"
     target_resolution: str | None = None
     is_default: bool = False
     sort_order: int = 0

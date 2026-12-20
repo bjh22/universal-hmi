@@ -29,9 +29,9 @@ import { EditorToolbar } from '../components/designer/EditorToolbar';
 import { SaveConfirmDialog } from '../components/designer/SaveConfirmDialog';
 import { DesignCanvas } from '../components/designer/DesignCanvas';
 import type { DesignCanvasHandle } from '../components/designer/DesignCanvas';
-import { useDesignMode, generateWidgetId } from '../hooks/useDesignMode';
+import { useDesignMode, generateWidgetId, CONTAINER_INNER_GRID } from '../hooks/useDesignMode';
 import type { WidgetTypeInfo } from '../components/designer/WidgetPalette';
-import { RESOLUTION_PRESETS, findPreset, computeCanvasDimensions } from '../components/designer/resolutionPresets';
+import { RESOLUTION_PRESETS, findPreset, computeCanvasDimensions, FALLBACK_ABSOLUTE_RESOLUTION } from '../components/designer/resolutionPresets';
 import { getScaledDefaults } from '../components/designer/widgetTypes';
 import { isTagVisible } from '../lib/tagVisibility';
 import type { TagVisibilityMap } from '../lib/tagVisibility';
@@ -54,9 +54,10 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
   const [showNewScreenDialog, setShowNewScreenDialog] = useState(false);
   const [newScreenName, setNewScreenName] = useState('');
-  const [defaultLayout, setDefaultLayout] = useState<LayoutMode>('grid');
+  // New screens use fixed pixel (absolute) layout unless the preference says grid
+  const [defaultLayout, setDefaultLayout] = useState<LayoutMode>('absolute');
   const [defaultResolution, setDefaultResolution] = useState('1920x1080');
-  const [newScreenMode, setNewScreenMode] = useState<LayoutMode>('grid');
+  const [newScreenMode, setNewScreenMode] = useState<LayoutMode>('absolute');
   const [newScreenResolution, setNewScreenResolution] = useState('1920x1080');
   const [newScreenCustomW, setNewScreenCustomW] = useState(1920);
   const [newScreenCustomH, setNewScreenCustomH] = useState(1080);
@@ -125,10 +126,17 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
   const [editResState, setEditResState] = useState<{ key: string; value: ScreenResolution | null }>({ key: editResResetKey, value: null });
   const editResolution = editResState.key === editResResetKey ? editResState.value : null;
   const setEditResolution = useCallback((v: ScreenResolution | null) => setEditResState({ key: editResResetKey, value: v }), [editResResetKey]);
-  const screenResolution: ScreenResolution | null = editResolution ?? (() => {
-    if (!activeScreen?.target_resolution) return null;
-    try { return JSON.parse(activeScreen.target_resolution); } catch { return null; }
-  })();
+  // Memoized so it keeps the same identity between renders (tag updates re-render
+  // this page often, and the runtime scaling effect depends on it).
+  const savedResolution = activeScreen?.target_resolution;
+  const parsedResolution = useMemo<ScreenResolution | null>(() => {
+    // A fixed resolution screen with no saved size uses the designer's default
+    // canvas, so the runtime and the designer show it the same way.
+    const fallback = screenLayoutMode === 'absolute' ? FALLBACK_ABSOLUTE_RESOLUTION : null;
+    if (!savedResolution) return fallback;
+    try { return JSON.parse(savedResolution); } catch { return fallback; }
+  }, [savedResolution, screenLayoutMode]);
+  const screenResolution: ScreenResolution | null = editResolution ?? parsedResolution;
 
   const refreshScreens = useCallback(() => {
     api.getScreens().then(setScreens).catch(() => {});
@@ -137,7 +145,7 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
   // Load preferences for default screen layout
   useEffect(() => {
     api.getPreferences().then((p) => {
-      const layout = (p.default_screen_layout === 'absolute' ? 'absolute' : 'grid') as LayoutMode;
+      const layout = (p.default_screen_layout === 'grid' ? 'grid' : 'absolute') as LayoutMode;
       setDefaultLayout(layout);
       setDefaultResolution(p.default_screen_resolution || '1920x1080');
       setNewScreenMode(layout);
@@ -295,6 +303,12 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
     };
   }, [dm.layoutMode, screenResolution]);
 
+  // Zoom so the whole fixed resolution canvas fits in the editor
+  const handleFitZoom = useCallback(() => {
+    const z = designCanvasRef.current?.fitZoom();
+    if (z) dm.setZoom(z);
+  }, [dm]);
+
   const handlePaletteDragMove = useCallback((typeInfo: WidgetTypeInfo, clientX: number, clientY: number) => {
     designCanvasRef.current?.previewDrop(clientX, clientY, typeInfo.type === 'container');
   }, []);
@@ -446,11 +460,27 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
       if (e.ctrlKey && e.key === ']') { e.preventDefault(); dm.bringForward(); return; }
       if (e.ctrlKey && e.key === '[') { e.preventDefault(); dm.sendBackward(); return; }
       if (e.key === 'Escape') { dm.clearSelection(); return; }
+      // Arrow keys nudge the selection: 1 px (Shift: one grid step) on fixed
+      // resolution screens; one cell (children: 1 px / Shift 8 px) on grid screens.
+      const arrows: Record<string, [number, number]> = {
+        ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+      };
+      const arrow = arrows[e.key];
+      if (arrow && !e.ctrlKey && !e.metaKey && !e.altKey && dm.selectedIds.size > 0) {
+        const tag = (e.target as HTMLElement).tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.preventDefault();
+        const step = dm.layoutMode === 'absolute'
+          ? (e.shiftKey ? dm.gridSettings.cellSize : 1)
+          : (e.shiftKey ? CONTAINER_INNER_GRID : 1);
+        dm.nudgeSelected(arrow[0] * step, arrow[1] * step, dm.layoutMode === 'absolute' ? screenResolution : null);
+        return;
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [dm, handleSave, handleDiscard, handleEnterEdit, isDesigner]);
+  }, [dm, handleSave, handleDiscard, handleEnterEdit, isDesigner, screenResolution]);
 
   // Viewport scaling for absolute mode runtime rendering
   useEffect(() => {
@@ -573,6 +603,7 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
           onDiscard={handleDiscard}
           onGridSettingsChange={dm.setGridSettings}
           onZoomChange={dm.setZoom}
+          onFitZoom={handleFitZoom}
           onResolutionChange={handleResolutionChange}
         />
         <div className="flex flex-1 overflow-hidden">
@@ -600,6 +631,8 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
             onClearSelection={dm.clearSelection}
             onMoveWidget={dm.moveWidget}
             onResizeWidget={dm.resizeWidget}
+            onMoveWidgets={dm.moveWidgets}
+            onSetWidgetBounds={dm.setWidgetBounds}
             onReparentWidget={dm.reparentWidget}
             onBeginInteraction={dm.beginInteraction}
             onEndInteraction={dm.endInteraction}
@@ -622,6 +655,7 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
             widget={selectedWidget}
             widgets={dm.widgets}
             layoutMode={dm.layoutMode}
+            selectionCount={dm.selectedIds.size}
             onUpdateProps={dm.updateWidgetProps}
             onUpdateWidget={dm.updateWidget}
             onDelete={dm.deleteSelected}
@@ -794,7 +828,7 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
               transform: `translate(${absOffset.x}px, ${absOffset.y}px) scale(${absScale})`,
               transformOrigin: 'top left',
               position: 'absolute',
-              background: '#0f172a',
+              background: 'var(--hmi-bg-body)',
             }}
           >
             {runtimeWidgets.map((w, index) => (
@@ -862,20 +896,20 @@ export function DashboardPage({ tagValues, alarms = [], userRole, tagVisibilityM
               <label className="text-xs text-slate-400 mb-1.5 block">Layout Mode</label>
               <div className="flex gap-2">
                 <button
-                  onClick={() => setNewScreenMode('grid')}
-                  className={`flex-1 px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
-                    newScreenMode === 'grid' ? 'bg-[var(--hmi-accent)] text-white' : 'bg-slate-700 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Grid
-                </button>
-                <button
                   onClick={() => setNewScreenMode('absolute')}
                   className={`flex-1 px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
                     newScreenMode === 'absolute' ? 'bg-[var(--hmi-accent)] text-white' : 'bg-slate-700 text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   Absolute
+                </button>
+                <button
+                  onClick={() => setNewScreenMode('grid')}
+                  className={`flex-1 px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
+                    newScreenMode === 'grid' ? 'bg-[var(--hmi-accent)] text-white' : 'bg-slate-700 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Grid
                 </button>
               </div>
               <p className="text-[10px] text-slate-500 mt-1">

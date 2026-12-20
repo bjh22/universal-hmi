@@ -53,6 +53,10 @@ export const RESOLUTION_PRESETS: ResolutionPreset[] = [
   preset('1024 × 768 (XGA)', 1024, 768),
 ];
 
+/** Canvas size for a fixed resolution screen that has no size saved. The
+ *  designer and the runtime both use it, so the screen looks the same in each. */
+export const FALLBACK_ABSOLUTE_RESOLUTION = { width: 1920, height: 1080 };
+
 /** Find a preset by its storage key, or undefined if not found. */
 export function findPreset(key: string): ResolutionPreset | undefined {
   return RESOLUTION_PRESETS.find(p => p.key === key);
