@@ -81,6 +81,9 @@ class TestGitStatus:
 
         local = tmp_path / "local"
         _run(["git", "clone", str(remote), str(local)], tmp_path)
+        # Git < 2.31 can't see an empty remote's default branch, so the clone
+        # lands on init.defaultBranch (often "master"). Pin it to "main".
+        _run(["git", "symbolic-ref", "HEAD", "refs/heads/main"], local)
         _run(["git", "config", "user.email", "t@example.com"], local)
         _run(["git", "config", "user.name", "T"], local)
         _run(["git", "config", "commit.gpgsign", "false"], local)
