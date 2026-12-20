@@ -432,7 +432,7 @@ The Reports page computes production metrics on demand from the trend history an
 
 ### How the Numbers Are Worked Out
 
-- **Count** — how much the **Good Count Tag** (a running counter in the PLC) went up during the time range.
+- **Count** — how much the **Good Count Tag** (a running counter in the PLC) went up during the time range. Every rise between trend samples is added up. When the counter drops (the PLC reset it, at shift or day change for example), the new value is counted up from 0, so ranges that span resets still count every part. Parts made between the last sample before a reset and the reset itself are not seen, so a faster trend sample rate on this tag loses fewer.
 - **Rejects** — how many times the **Reject Fault Tags** alarmed during the time range.
 - **Downtime** — time when any **critical**-severity alarm was active. A **Downtime Exception Tag** counts as downtime for at most 5 minutes per occurrence; the rest counts as idle.
 - **Uptime** — time when the **Cycling Tag** was true and the machine was not down. With no cycling tag set, all time that isn't downtime counts as uptime.

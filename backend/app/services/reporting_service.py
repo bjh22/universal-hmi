@@ -31,6 +31,35 @@ EXCEPTION_CAP_SECONDS = 300  # 5 minutes
 
 
 
+def counter_steps(values: list[float | None]) -> list[float]:
+    """Parts counted at each sample of a counter tag, in sample order.
+
+    Entry i is what the counter added between the previous good sample and
+    sample i. A rise adds the difference. A drop means the PLC reset the
+    counter, so the new value is counted from 0. The first good sample is the
+    starting point and adds nothing; None samples are skipped and add nothing.
+    """
+    steps: list[float] = []
+    prev: float | None = None
+    for value in values:
+        if value is None:
+            steps.append(0.0)
+            continue
+        if prev is None:
+            steps.append(0.0)
+        elif value >= prev:
+            steps.append(value - prev)
+        else:
+            steps.append(max(0.0, value))
+        prev = value
+    return steps
+
+
+def counter_total(values: list[float | None]) -> int:
+    """Total parts a counter tag counted over its samples, across resets."""
+    return int(round(sum(counter_steps(values))))
+
+
 async def _get_tag_id_by_name(session: AsyncSession, tag_name: str) -> int | None:
     result = await session.execute(
         select(Tag.id).where(Tag.name == tag_name)
@@ -365,33 +394,21 @@ async def _get_count_delta(
     session: AsyncSession, tag_id: int,
     frame_start: datetime, frame_end: datetime,
 ) -> int:
-    """Get the delta of a counter tag over the timeframe using trend data."""
-    # Get earliest value in or before timeframe
-    earliest_result = await session.execute(
-        select(TrendData.value)
-        .where(TrendData.tag_id == tag_id, TrendData.timestamp <= frame_end)
-        .order_by(TrendData.timestamp.asc())
-        .where(TrendData.timestamp >= frame_start)
-        .limit(1)
-    )
-    earliest = earliest_result.scalar_one_or_none()
+    """Parts a counter tag counted over the timeframe, from trend data.
 
-    # Get latest value
-    latest_result = await session.execute(
+    Adds up every rise between samples, so a counter the PLC resets (at shift
+    or day change, say) still gives the right total. See counter_steps.
+    """
+    result = await session.execute(
         select(TrendData.value)
         .where(
             TrendData.tag_id == tag_id,
             TrendData.timestamp >= frame_start,
             TrendData.timestamp <= frame_end,
         )
-        .order_by(TrendData.timestamp.desc())
-        .limit(1)
+        .order_by(TrendData.timestamp.asc())
     )
-    latest = latest_result.scalar_one_or_none()
-
-    if earliest is not None and latest is not None:
-        return max(0, int(latest - earliest))
-    return 0
+    return counter_total([row[0] for row in result])
 
 
 async def _get_reject_count(
@@ -652,6 +669,12 @@ async def compute_time_series(
         )
         all_good_samples = [(row.timestamp, row.value) for row in result]
 
+    # Parts counted at each good-count sample, across counter resets
+    good_steps = list(zip(
+        (_normalize_dt(ts) for ts, _ in all_good_samples),
+        counter_steps([v for _, v in all_good_samples]),
+    ))
+
     all_cycling_samples: list[tuple[datetime, float | None]] = []
     cycling_pre_sample: tuple[datetime, float | None] | None = None
     if cycling_tag_id:
@@ -707,18 +730,15 @@ async def compute_time_series(
             results.append(_make_ts_entry(label, _empty_report(bucket_start, bucket_end, settings)))
             continue
 
-        # Slice good count samples for this bucket
+        # Parts counted in this bucket (each rise belongs to the bucket of the
+        # sample that shows it, so the buckets add up to the whole range)
         count = 0
-        if good_count_id and all_good_samples:
-            bucket_samples = [
-                (ts, v) for ts, v in all_good_samples
-                if _normalize_dt(ts) >= bucket_start and _normalize_dt(ts) <= bucket_end
-            ]
-            if len(bucket_samples) >= 2:
-                first_v = bucket_samples[0][1]
-                last_v = bucket_samples[-1][1]
-                if first_v is not None and last_v is not None:
-                    count = max(0, int(last_v - first_v))
+        if good_count_id and good_steps:
+            last_bucket = bucket_end == buckets[-1][1]
+            count = int(round(sum(
+                step for ts, step in good_steps
+                if ts >= bucket_start and (ts < bucket_end or (last_bucket and ts == bucket_end))
+            )))
 
         # Slice reject counts for this bucket
         reject_count = sum(
