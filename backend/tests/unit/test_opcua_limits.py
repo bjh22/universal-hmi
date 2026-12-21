@@ -569,3 +569,43 @@ async def test_long_quiet_subscription_is_made_again(monkeypatch):
             await _wait_for(lambda: rec.latest.get(srv.address("t4")) == (44.0, "good"), 5)
         finally:
             await driver.disconnect()
+
+
+async def test_health_line_says_why_values_may_not_arrive(monkeypatch, caplog):
+    """The 30 s line keeps coming while subscriptions are being updated, and says so,
+    and a check that fails does not end the checks."""
+    import app.drivers.opcua_driver as mod
+
+    monkeypatch.setattr(mod, "_HEALTH_CHECK_INTERVAL_S", 0.05)
+    monkeypatch.setattr(mod, "_STATS_INTERVAL_S", 0.2)
+    monkeypatch.setattr(mod, "_LONG_SYNC_S", 0.3)
+    caplog.set_level(logging.INFO, logger="app.drivers.opcua_driver")
+    async with _server() as srv:
+        driver, rec = await _connect(srv)
+        try:
+            await _wait_for(lambda: _good(rec, srv))
+            async with driver._sync_lock:
+                driver._sync_started = time.monotonic()
+                driver._sync_doing = "adding 8 tags"
+                await asyncio.sleep(0.6)
+                driver._sync_started = None
+            messages = [r.getMessage() for r in caplog.records]
+            assert any("updating subscriptions for" in m and "adding 8 tags" in m
+                       for m in messages)
+            assert any("has run for" in m for m in messages)
+
+            calls = 0
+            real = driver._stats.line
+
+            def broken(now):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("boom")
+                return real(now)
+
+            driver._stats.line = broken
+            await _wait_for(lambda: calls >= 2, 5)
+            assert any("health check failed" in r.getMessage() for r in caplog.records)
+        finally:
+            await driver.disconnect()

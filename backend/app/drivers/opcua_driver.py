@@ -92,6 +92,8 @@ _HEALTH_CHECK_INTERVAL_S = 0.5
 _RECREATE_AFTER_S = 60.0
 # Pause between the calls that add or change monitored items (see _in_chunks)
 _BETWEEN_CALLS_S = 0.2
+# Warn when one subscription update runs longer than this
+_LONG_SYNC_S = 120.0
 
 # Wait this long after a tag-list change before updating the monitored items,
 # so a project load or bulk edit is one round of calls, not hundreds
@@ -515,6 +517,10 @@ class OpcuaDriver(ProtocolDriver):
         self._publish_tasks: list[asyncio.Task] = []
         self._recreate_task: asyncio.Task | None = None
         self._calls_made = 0
+        # What the subscription update is doing, for the 30 s line and a long-run warning
+        self._sync_started: float | None = None
+        self._sync_doing = "idle"
+        self._long_sync_warned = False
         self._publish_session: Any = None
         # Sampling interval the server granted -> number of items (from create results)
         self._revised_sampling: dict[float, int] = {}
@@ -1072,33 +1078,43 @@ class OpcuaDriver(ProtocolDriver):
 
     async def _sync(self) -> None:
         async with self._sync_lock:
-            if not self._client or not self.connected:
-                return  # runs again on reconnect
-            self._sync_event.clear()
-            if not self._subs:
-                try:
-                    await self._create_subscription()
-                except Exception as e:
-                    self.subscription_error = (
-                        f"Server refused subscriptions: {_refusal_reason(e)}")
-                    logger.error(f"OPC UA driver {self.name}: {self.subscription_error}; "
-                                 f"its tags show bad until it accepts them")
-                    self._emit_values([(a, None, "bad") for a in self._addresses])
-                    return
-            if any(sub.subscription_id is None for sub in self._subs):
-                return  # being re-created; runs again when that is done
-            self.subscription_error = None
-            await self._sync_items()
-            self._log_refused()
-            self._log_revised_sampling()
-            self._start_publish_pipeline()
-            # A busy PLC may not have published while items were added: start the
-            # quiet-subscription checks over rather than count that time
-            now = time.monotonic()
-            for sub in self._subs:
-                self._last_publish[id(sub)] = now
-                if sub.last_publish_at is not None:
-                    sub.last_publish_at = now
+            self._sync_started = time.monotonic()
+            self._long_sync_warned = False
+            self._sync_doing = "starting"
+            try:
+                await self._sync_locked()
+            finally:
+                self._sync_started = None
+                self._sync_doing = "idle"
+
+    async def _sync_locked(self) -> None:
+        if not self._client or not self.connected:
+            return  # runs again on reconnect
+        self._sync_event.clear()
+        if not self._subs:
+            try:
+                await self._create_subscription()
+            except Exception as e:
+                self.subscription_error = (
+                    f"Server refused subscriptions: {_refusal_reason(e)}")
+                logger.error(f"OPC UA driver {self.name}: {self.subscription_error}; "
+                             f"its tags show bad until it accepts them")
+                self._emit_values([(a, None, "bad") for a in self._addresses])
+                return
+        if any(sub.subscription_id is None for sub in self._subs):
+            return  # being re-created; runs again when that is done
+        self.subscription_error = None
+        await self._sync_items()
+        self._log_refused()
+        self._log_revised_sampling()
+        self._start_publish_pipeline()
+        # A busy PLC may not have published while items were added: start the
+        # quiet-subscription checks over rather than count that time
+        now = time.monotonic()
+        for sub in self._subs:
+            self._last_publish[id(sub)] = now
+            if sub.last_publish_at is not None:
+                sub.last_publish_at = now
 
     async def _create_subscription(self) -> Any:
         """Make a subscription and return it; raises if the server refuses.
@@ -1178,6 +1194,7 @@ class OpcuaDriver(ProtocolDriver):
         wanted = self._addresses
         remove = [item for addr, item in self._items.items() if addr not in wanted]
         if remove:
+            self._sync_doing = f"removing {len(remove)} tags"
             await self._delete_items(remove)
         for addr in list(self.refused):
             if addr not in wanted:
@@ -1193,12 +1210,14 @@ class OpcuaDriver(ProtocolDriver):
             elif item.deadband != deadband or item.queue_size != queue:
                 modify.append((item, deadband, queue))
         if modify:
+            self._sync_doing = f"changing {len(modify)} tags"
             await self._modify_items(modify)
         if add:
             started = time.monotonic()
             calls_before = self._calls_made
             logger.info(f"OPC UA driver {self.name}: subscribing {len(add)} tags, "
                         f"{self._items_per_call} per call to start")
+            self._sync_doing = f"adding {len(add)} tags"
             await self._create_items(add)
             took = time.monotonic() - started
             done = sum(1 for addr, _, _ in add if addr in self._items)
@@ -1224,6 +1243,8 @@ class OpcuaDriver(ProtocolDriver):
                 await asyncio.sleep(_BETWEEN_CALLS_S)
             started = time.monotonic()
             self._calls_made += 1
+            self._sync_doing = (self._sync_doing.split(",")[0]
+                                + f", call {self._calls_made} at item {i + 1} of {len(items)}")
             try:
                 out = await call(chunk)
             except Exception as e:
@@ -1578,35 +1599,69 @@ class OpcuaDriver(ProtocolDriver):
 
     async def _health_loop(self) -> None:
         """Show a subscription's tags bad when it goes quiet while the connection still
-        looks up, so a value is never shown good after it stopped updating."""
+        looks up, so a value is never shown good after it stopped updating. Never ends
+        on an error: a check that fails is logged and the next one runs."""
         try:
             while True:
                 await asyncio.sleep(_HEALTH_CHECK_INTERVAL_S)
-                if not self.connected or self._sync_lock.locked():
-                    continue  # adding items: a busy PLC may publish late
-                now = time.monotonic()
-                if self._subs and now - self._stats.since >= _STATS_INTERVAL_S:
-                    logger.info(f"OPC UA driver {self.name}: {self._stats.line(now)}")
-                    self._stats.reset(now)
-                for sub in list(self._subs):
-                    key = id(sub)
-                    silent = now - self._last_publish.get(key, now)
-                    if (key in self._dead and silent >= _RECREATE_AFTER_S
-                            and self._recreate_task is None):
-                        # Quiet for a minute on a connection that still answers: the
-                        # server may have dropped the subscription. Make it again
-                        # (asyncua itself never does, see is_stale).
-                        self._recreate_task = asyncio.create_task(self._recreate_quiet(sub))
-                    if key in self._dead:
-                        continue
-                    if silent >= self._dead_after():
-                        logger.warning(
-                            f"OPC UA driver {self.name}: nothing from a subscription for "
-                            f"{silent:.1f} s; its tags show bad until it sends again"
-                        )
-                        self._mark_dead(sub)
+                try:
+                    self._health_check()
+                except Exception:
+                    logger.exception(f"OPC UA driver {self.name}: health check failed")
         except asyncio.CancelledError:
             pass
+
+    def _health_check(self) -> None:
+        now = time.monotonic()
+        syncing = self._sync_lock.locked()
+        if self._addresses and now - self._stats.since >= _STATS_INTERVAL_S:
+            logger.info(f"OPC UA driver {self.name}: {self._stats.line(now)}"
+                        f"{self._state_note(now, syncing)}")
+            self._stats.reset(now)
+        if syncing and self._sync_started is not None:
+            running = now - self._sync_started
+            if running >= _LONG_SYNC_S and not self._long_sync_warned:
+                self._long_sync_warned = True
+                logger.warning(f"OPC UA driver {self.name}: updating subscriptions has run "
+                               f"for {running:.0f} s ({self._sync_doing}); values may not "
+                               f"update until it finishes")
+        if not self.connected or syncing:
+            return  # adding items: a busy PLC may publish late
+        for sub in list(self._subs):
+            key = id(sub)
+            silent = now - self._last_publish.get(key, now)
+            if (key in self._dead and silent >= _RECREATE_AFTER_S
+                    and self._recreate_task is None):
+                # Quiet for a minute on a connection that still answers: the
+                # server may have dropped the subscription. Make it again
+                # (asyncua itself never does, see is_stale).
+                self._recreate_task = asyncio.create_task(self._recreate_quiet(sub))
+            if key in self._dead:
+                continue
+            if silent >= self._dead_after():
+                logger.warning(
+                    f"OPC UA driver {self.name}: nothing from a subscription for "
+                    f"{silent:.1f} s; its tags show bad until it sends again"
+                )
+                self._mark_dead(sub)
+
+    def _state_note(self, now: float, syncing: bool) -> str:
+        """What the 30 s line should add about why values may not be arriving."""
+        notes = []
+        if not self.connected:
+            notes.append("not connected")
+        if syncing:
+            started = self._sync_started
+            took = f" for {now - started:.0f} s" if started is not None else ""
+            notes.append(f"updating subscriptions{took} ({self._sync_doing})")
+        if not self._subs:
+            notes.append("no subscription")
+        if self._dead:
+            notes.append(f"{len(self._dead)} subscription(s) silent")
+        if self.refused:
+            notes.append(f"{len(self.refused)} tags refused")
+        notes.append(f"{len(self._items)} tags subscribed")
+        return "; " + "; ".join(notes)
 
     def _mark_dead(self, sub: Any = None) -> None:
         """Show the tags of one subscription (all of them when sub is None) bad."""
