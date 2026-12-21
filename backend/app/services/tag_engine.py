@@ -34,6 +34,9 @@ from app.utils import iso_z
 
 logger = logging.getLogger(__name__)
 
+# Seconds between the log lines that say how fast changes reach the browsers
+_SEND_STATS_INTERVAL_S = 30.0
+
 
 @dataclass(frozen=True)
 class WriteResult:
@@ -156,6 +159,11 @@ class TagEngine:
         # drained into the next simulation/polling cycle broadcast, reducing the
         # number of WebSocket messages on constrained hardware.
         self._pending_broadcasts: dict[str, dict] = {}
+        # When the oldest change waiting for the next send arrived (monotonic), and
+        # counts for the periodic "how fast do changes reach the browsers" log line
+        self._pending_since: float | None = None
+        self._send_stats = {"since": time.monotonic(), "messages": 0, "values": 0,
+                            "longest_ms": 0.0}
         # Wakes _send_loop when the first change of a send window arrives
         self._send_event: asyncio.Event | None = None
         self._send_task: asyncio.Task | None = None
@@ -687,6 +695,8 @@ class TagEngine:
         20 messages a second at the default 50 ms.
         """
         self._invalidate_snapshot()
+        if self._pending_since is None:
+            self._pending_since = time.monotonic()
         self._pending_broadcasts[tag_name] = tv.to_dict()
         for listener in self._change_listeners:
             try:
@@ -711,8 +721,27 @@ class TagEngine:
                 await asyncio.sleep(window)
             event.clear()
             changed, self._pending_broadcasts = self._pending_broadcasts, {}
+            since, self._pending_since = self._pending_since, None
             if changed:
                 self._broadcast({"type": "tag_update", "data": changed})
+                self._note_send(len(changed), since)
+
+    def _note_send(self, values: int, since: float | None) -> None:
+        """Count a tag_update, and every 30 s log how long changes waited for it, so a
+        slow screen can be traced to the PLC, this server or the browser."""
+        now = time.monotonic()
+        stats = self._send_stats
+        stats["messages"] += 1
+        stats["values"] += values
+        if since is not None:
+            stats["longest_ms"] = max(stats["longest_ms"], (now - since) * 1000.0)
+        span = now - stats["since"]
+        if span >= _SEND_STATS_INTERVAL_S:
+            logger.info(
+                f"Browser updates, last {span:.0f} s: {stats['messages']} tag_update messages "
+                f"({stats['values']} values) to {len(self._subscribers)} browser(s); longest "
+                f"wait from a value arriving to its send {stats['longest_ms']:.0f} ms")
+            self._send_stats = {"since": now, "messages": 0, "values": 0, "longest_ms": 0.0}
 
     def _broadcast(self, msg: dict):
         """Send a message to all subscribed WebSocket clients.

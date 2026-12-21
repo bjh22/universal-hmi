@@ -379,3 +379,19 @@ class TestDriverInterface:
         driver.set_addresses({"x": {"deadband": None, "alarm": False}})
         driver._emit_values([("x", 1, "good")])
         assert got == [("x", 1, "good")]
+
+
+def test_send_timing_is_logged(monkeypatch, caplog):
+    """The server logs how long changes waited before going to the browsers."""
+    import logging
+
+    import app.services.tag_engine as tag_engine_module
+    from app.services.tag_engine import TagEngine
+
+    monkeypatch.setattr(tag_engine_module, "_SEND_STATS_INTERVAL_S", 0.0)
+    te = TagEngine()
+    with caplog.at_level(logging.INFO, logger="app.services.tag_engine"):
+        te._note_send(3, time.monotonic() - 0.12)
+    line = next(r.getMessage() for r in caplog.records if "Browser updates" in r.getMessage())
+    assert "1 tag_update messages (3 values)" in line
+    assert "longest wait from a value arriving to its send 12" in line
