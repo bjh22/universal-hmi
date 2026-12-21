@@ -54,6 +54,14 @@ _RECONNECT_REQUEST_TIMEOUT = 5.0
 # Longest wait (s) between asyncua's reconnect attempts
 _RECONNECT_MAX_DELAY = 30.0
 
+# Publish requests kept waiting at the server. The server can only answer a
+# subscription when it holds a Publish request, and asyncua sends the next one only
+# after the previous answer arrives, so a server that takes a second to turn a
+# request around sends changes once a second whatever the publishing interval. The
+# OPC UA spec expects clients to keep several waiting. A CODESYS PLC sent changes
+# every 1.3 s with one (December 21, 2026).
+_PUBLISH_REQUESTS = 3
+
 # Session timeout (ms) the client asks for; see connect()
 _SESSION_TIMEOUT_MS = 2 * 60 * 1000
 
@@ -464,6 +472,9 @@ class OpcuaDriver(ProtocolDriver):
         self._last_publish: dict[int, float] = {}  # id(sub) -> last publish or keep-alive
         # For the periodic "how fast is the server sending" log line
         self._stats = _PublishStats()
+        # Extra Publish requests kept waiting at the server (see _PUBLISH_REQUESTS)
+        self._publish_tasks: list[asyncio.Task] = []
+        self._publish_session: Any = None
         # Sampling interval the server granted -> number of items (from create results)
         self._revised_sampling: dict[float, int] = {}
         self._items: dict[str, _Item] = {}  # address -> monitored item
@@ -508,6 +519,7 @@ class OpcuaDriver(ProtocolDriver):
             setattr(self, name, None)
             if task is not None:
                 task.cancel()
+        self._stop_publish_pipeline()
         self._forget_subscription()
         client, self._client = self._client, None
         if client is None:
@@ -872,6 +884,68 @@ class OpcuaDriver(ProtocolDriver):
             f"OPC UA driver {self.name}: the server samples some tags slower than the "
             f"{self.sampling_interval_ms:g} ms asked for ({parts}); those tags update no faster")
 
+    def _start_publish_pipeline(self) -> None:
+        """Keep _PUBLISH_REQUESTS Publish requests waiting at the server: asyncua's own
+        loop keeps one, and these tasks the rest. Restarted for a new session."""
+        wanted = max(1, int(self.config.get("publish_requests", _PUBLISH_REQUESTS))) - 1
+        if not wanted or not self._client or not self._subs:
+            return
+        session = self._client.uaclient.session
+        if session is not self._publish_session:
+            self._stop_publish_pipeline()
+            self._publish_session = session
+        self._publish_tasks = [t for t in self._publish_tasks if not t.done()]
+        while len(self._publish_tasks) < wanted:
+            self._publish_tasks.append(asyncio.create_task(self._extra_publish_loop(session)))
+
+    def _stop_publish_pipeline(self) -> None:
+        for task in self._publish_tasks:
+            task.cancel()
+        self._publish_tasks = []
+        self._publish_session = None
+
+    async def _extra_publish_loop(self, session: Any) -> None:
+        """One more Publish request kept at the server, answered like asyncua's own
+        loop does: hand the result to its subscription, acknowledge it next time.
+        Ends when the session or connection goes; the next sync starts it again."""
+        from asyncua import ua
+
+        acks: list = []
+        while True:
+            try:
+                response = await session.publish(acks)
+                acks = []
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                code = getattr(e, "code", None)
+                if code == ua.StatusCodes.BadTooManyPublishRequests:
+                    logger.info(f"OPC UA driver {self.name}: the server takes fewer waiting "
+                                f"publish requests; using fewer")
+                    return
+                if (code == ua.StatusCodes.BadNoSubscription or not self.connected
+                        or self._client is None or self._client.uaclient.session is not session):
+                    return
+                acks = []
+                await asyncio.sleep(1.0)
+                continue
+            params = response.Parameters
+            if not params.SubscriptionId:
+                return
+            callback = session._subscription_callbacks.get(params.SubscriptionId)
+            if callback is not None:
+                try:
+                    result = callback(params)
+                    if asyncio.iscoroutine(result):
+                        await result
+                except Exception:
+                    logger.exception(f"OPC UA driver {self.name}: handling a publish response failed")
+            if params.NotificationMessage.NotificationData:
+                acks.append(ua.SubscriptionAcknowledgement(
+                    SubscriptionId=params.SubscriptionId,
+                    SequenceNumber=params.NotificationMessage.SequenceNumber,
+                ))
+
     def _abandon_subscription(self, sub: Any) -> None:
         """Stop using a subscription that could not be re-created. Its tags are added
         again, on a new subscription, by the next sync (the caller sets the event)."""
@@ -962,6 +1036,7 @@ class OpcuaDriver(ProtocolDriver):
             await self._sync_items()
             self._log_refused()
             self._log_revised_sampling()
+            self._start_publish_pipeline()
             # A busy PLC may not have published while items were added: start the
             # quiet-subscription checks over rather than count that time
             now = time.monotonic()

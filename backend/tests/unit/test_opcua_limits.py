@@ -480,3 +480,49 @@ async def test_publish_rate_and_granted_sampling_are_tracked():
             assert driver.subscription_status["revised_sampling_interval_ms"] is not None
         finally:
             await driver.disconnect()
+
+
+class TestPublishPipeline:
+    """With one Publish request at a time, a server that is slow to turn requests
+    around sends changes only once per round trip (Ben's PLC: every 1.3 s)."""
+
+    async def _updates_with(self, publish_requests: int) -> int:
+        async with _server() as srv:
+            driver, rec = await _connect(srv, ["t1"], publish_requests=publish_requests)
+            try:
+                await _wait_for(lambda: _good(rec, srv, ["t1"]))
+                session = driver._client.uaclient.session
+                original = session.publish
+
+                async def slow_turnaround(acks):
+                    response = await original(acks)
+                    await asyncio.sleep(0.4)  # the answer takes a while to come back
+                    return response
+
+                session.publish = slow_turnaround
+                await asyncio.sleep(1.0)  # let every waiting request pick up the delay
+                seen = []
+                driver.set_change_callback(lambda ups: seen.extend(v for _, v, _ in ups))
+                for k in range(25):
+                    await srv.write("t1", float(100 + k))
+                    await asyncio.sleep(0.1)
+                await asyncio.sleep(1.0)
+                assert seen[-1] == 124.0  # the last value always arrives
+                return len(set(seen))
+            finally:
+                await driver.disconnect()
+
+    async def test_several_waiting_requests_bring_changes_more_often(self):
+        one = await self._updates_with(1)
+        three = await self._updates_with(3)
+        assert three >= 2 * one, (one, three)
+
+    async def test_pipeline_stops_on_disconnect(self):
+        async with _server() as srv:
+            driver, rec = await _connect(srv)
+            await _wait_for(lambda: _good(rec, srv))
+            tasks = list(driver._publish_tasks)
+            assert len(tasks) == 2 and not any(t.done() for t in tasks)
+            await driver.disconnect()
+            await asyncio.sleep(0.1)
+            assert all(t.done() for t in tasks)
