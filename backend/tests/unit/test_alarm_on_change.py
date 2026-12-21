@@ -115,18 +115,28 @@ class TestAlarmOnChange:
                 return bool(await _alarms(session_factory))
 
             assert await _wait_for(raised)
-            svc._active_alarms[tag_id].state = AlarmState.ACTIVE_ACKED
+            # Acknowledge through the service, once it has finished raising the alarm
+            async def tracked():
+                return tag_id in svc._active_alarms
+
+            assert await _wait_for(tracked)
+            alarm_id = (await _alarms(session_factory))[0].id
+            async with session_factory() as session:
+                await svc.acknowledge(alarm_id, "operator", session)
+                await session.commit()
+            assert svc._active_alarms[tag_id].state == AlarmState.ACTIVE_ACKED
             # Clear and fault again inside one batch
             te.set_value("Pump.Fault", False)
             te.set_value("Pump.Fault", True)
 
-            async def two():
-                return len(await _alarms(session_factory)) == 2
+            # The old alarm is cleared into history and a new one raised, unacked
+            async def settled():
+                alarms = await _alarms(session_factory)
+                history = await _history(session_factory)
+                return (len(alarms) == 2 and alarms[1].state == AlarmState.ACTIVE_UNACKED
+                        and len(history) == 1)
 
-            assert await _wait_for(two)
-            alarms = await _alarms(session_factory)
-            assert alarms[1].state == AlarmState.ACTIVE_UNACKED
-            assert len(await _history(session_factory)) == 1
+            assert await _wait_for(settled)
         finally:
             await svc.stop()
 

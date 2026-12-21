@@ -268,6 +268,47 @@ _SUB_REPLACED = "subscription replaced while adding (BadSubscriptionIdInvalid)"
 _TRANSIENT_REFUSALS = (_NO_ANSWER, _CONNECTION_LOST, _SUB_REPLACED)
 _RETRY_TRANSIENT_S = 10.0
 
+# Seconds between the log lines that say how fast the server sends changes
+_STATS_INTERVAL_S = 30.0
+
+
+class _PublishStats:
+    """Counts what the server's publish responses carry, for a periodic log line
+    that shows whether changes arrive every publishing interval or seconds apart."""
+
+    def __init__(self) -> None:
+        self.reset(time.monotonic())
+
+    def reset(self, now: float) -> None:
+        self.since = now
+        self.publishes = 0
+        self.with_changes = 0
+        self.values = 0
+        self.longest_gap = 0.0
+        self._last_change_at: float | None = None
+
+    def note(self, result: Any) -> None:
+        self.publishes += 1
+        message = getattr(result, "NotificationMessage", None)
+        count = 0
+        for data in getattr(message, "NotificationData", None) or []:
+            count += len(getattr(data, "MonitoredItems", None) or [])
+        if not count:
+            return
+        now = time.monotonic()
+        self.with_changes += 1
+        self.values += count
+        if self._last_change_at is not None:
+            self.longest_gap = max(self.longest_gap, now - self._last_change_at)
+        self._last_change_at = now
+
+    def line(self, now: float) -> str:
+        span = now - self.since
+        return (f"last {span:.0f} s: {self.publishes} publish responses, "
+                f"{self.with_changes} with changes ({self.values} values), longest gap "
+                f"between responses with changes {self.longest_gap:.1f} s")
+
+
 _SUBSCRIPTION_CLASS: Any = None
 
 
@@ -421,6 +462,10 @@ class OpcuaDriver(ProtocolDriver):
         self._full: set[int] = set()  # id() of subscriptions the server called full
         self._dead: set[int] = set()  # id() of subscriptions gone quiet
         self._last_publish: dict[int, float] = {}  # id(sub) -> last publish or keep-alive
+        # For the periodic "how fast is the server sending" log line
+        self._stats = _PublishStats()
+        # Sampling interval the server granted -> number of items (from create results)
+        self._revised_sampling: dict[float, int] = {}
         self._items: dict[str, _Item] = {}  # address -> monitored item
         self._by_handle: dict[int, _Item] = {}  # client handle -> monitored item
         self._next_handle = 1
@@ -782,6 +827,8 @@ class OpcuaDriver(ProtocolDriver):
 
     def _forget_subscription(self) -> None:
         self._subs.clear()
+        self._revised_sampling.clear()
+        self._stats.reset(time.monotonic())
         self._last_publish.clear()
         self._dead.clear()
         self._full.clear()
@@ -793,6 +840,37 @@ class OpcuaDriver(ProtocolDriver):
         self.subscription_error = None
         self.revised_publishing_interval_ms = None
         self.revised_keepalive_count = None
+
+    def _watch_revised_sampling(self, session: Any) -> None:
+        """Note the sampling interval the server grants each new item. asyncua's
+        Subscription drops it, and a server that samples slower than asked is a
+        direct cause of slow updates."""
+        if getattr(session, "_hmi_watches_sampling", False):
+            return
+        original = session.create_monitored_items
+
+        async def create_monitored_items(params: Any) -> Any:
+            results = await original(params)
+            for result in results or []:
+                if result.StatusCode.is_good():
+                    ms = float(result.RevisedSamplingInterval)
+                    self._revised_sampling[ms] = self._revised_sampling.get(ms, 0) + 1
+            return results
+
+        session.create_monitored_items = create_monitored_items
+        session._hmi_watches_sampling = True
+
+    def _log_revised_sampling(self) -> None:
+        slower = {ms: n for ms, n in self._revised_sampling.items()
+                  if ms > self.sampling_interval_ms}
+        key = tuple(sorted(slower.items()))
+        if not slower or key == getattr(self, "_logged_sampling", None):
+            return
+        self._logged_sampling = key
+        parts = ", ".join(f"{n} at {ms:g} ms" for ms, n in sorted(slower.items()))
+        logger.warning(
+            f"OPC UA driver {self.name}: the server samples some tags slower than the "
+            f"{self.sampling_interval_ms:g} ms asked for ({parts}); those tags update no faster")
 
     def _abandon_subscription(self, sub: Any) -> None:
         """Stop using a subscription that could not be re-created. Its tags are added
@@ -883,6 +961,7 @@ class OpcuaDriver(ProtocolDriver):
             self.subscription_error = None
             await self._sync_items()
             self._log_refused()
+            self._log_revised_sampling()
             # A busy PLC may not have published while items were added: start the
             # quiet-subscription checks over rather than count that time
             now = time.monotonic()
@@ -908,6 +987,7 @@ class OpcuaDriver(ProtocolDriver):
         params.PublishingEnabled = True
         params.Priority = 0
         handler = _Handler(self)
+        self._watch_revised_sampling(self._client.uaclient.session)
         sub = _subscription_class()(self._client.uaclient.session, params, handler)
         sub.driver = self
         handler.sub = sub
@@ -918,6 +998,7 @@ class OpcuaDriver(ProtocolDriver):
 
         async def publish_callback(result: Any) -> None:
             self._note_publish(sub)
+            self._stats.note(result)
             await original(result)
 
         sub.publish_callback = publish_callback
@@ -1359,6 +1440,9 @@ class OpcuaDriver(ProtocolDriver):
                 if not self.connected or self._sync_lock.locked():
                     continue  # adding items: a busy PLC may publish late
                 now = time.monotonic()
+                if self._subs and now - self._stats.since >= _STATS_INTERVAL_S:
+                    logger.info(f"OPC UA driver {self.name}: {self._stats.line(now)}")
+                    self._stats.reset(now)
                 for sub in list(self._subs):
                     key = id(sub)
                     if key in self._dead:
@@ -1406,6 +1490,10 @@ class OpcuaDriver(ProtocolDriver):
             "publishing_interval_ms": self.publishing_interval_ms,
             "sampling_interval_ms": self.sampling_interval_ms,
             "revised_publishing_interval_ms": self.revised_publishing_interval_ms,
+            # The sampling interval the server granted to most items (None until known)
+            "revised_sampling_interval_ms": (
+                max(self._revised_sampling, key=self._revised_sampling.get)
+                if self._revised_sampling else None),
             "server_limits": dict(self.server_limits),
         }
 

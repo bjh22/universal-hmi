@@ -466,3 +466,17 @@ async def test_connection_loss_reason_is_logged(caplog):
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "did not answer the connection check within 10 s" in text
     assert "closed by the server or the network" in text
+
+
+async def test_publish_rate_and_granted_sampling_are_tracked():
+    async with _server() as srv:
+        driver, rec = await _connect(srv, sampling_interval_ms=50)
+        try:
+            await _wait_for(lambda: _good(rec, srv))
+            await srv.write("t1", 11.0)
+            await _wait_for(lambda: rec.latest.get(srv.address("t1")) == (11.0, "good"))
+            assert driver._stats.publishes >= 1 and driver._stats.values >= 1
+            assert "publish responses" in driver._stats.line(time.monotonic())
+            assert driver.subscription_status["revised_sampling_interval_ms"] is not None
+        finally:
+            await driver.disconnect()
