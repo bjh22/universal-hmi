@@ -226,8 +226,9 @@ class TestBusyPlc:
             driver, rec = await _connect(srv)
             try:
                 await _wait_for(lambda: _good(rec, srv))
-                assert driver._items_per_call == 250
-                assert driver._client._watchdog_intervall == 5.0
+                assert driver._max_items_per_call == 250
+                assert driver._items_per_call <= 250
+                assert driver._client._watchdog_intervall == 10.0
                 assert driver._client.uaclient._timeout == 10.0
                 assert driver._client.session_timeout <= 120_000
             finally:
@@ -238,7 +239,7 @@ class TestBusyPlc:
             await srv.set_limit("MaxMonitoredItemsPerCall", 100)
             driver, rec = await _connect(srv, items_per_call=500)
             try:
-                assert driver._items_per_call == 100
+                assert driver._max_items_per_call == 100
             finally:
                 await driver.disconnect()
 
@@ -384,3 +385,84 @@ async def test_array_member_addresses_subscribe():
             assert driver.subscription_status["refused"] == 0
         finally:
             await driver.disconnect()
+
+
+class TestCallSizeFollowsTheServer:
+    async def test_quick_calls_grow(self, monkeypatch):
+        import app.drivers.opcua_driver as mod
+
+        monkeypatch.setattr(mod, "_FIRST_ITEMS_PER_CALL", 2)
+        async with _server() as srv:
+            calls = []
+            service = srv.server.iserver.subscription_service
+            original = service.create_monitored_items
+
+            async def counting(params, read_denial=None):
+                calls.append(len(params.ItemsToCreate))
+                return await original(params, read_denial)
+
+            service.create_monitored_items = counting
+            driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: _good(rec, srv))
+                assert calls == [2, 4, 2]
+            finally:
+                await driver.disconnect()
+
+    async def test_slow_calls_shrink(self, caplog, monkeypatch):
+        import app.drivers.opcua_driver as mod
+
+        monkeypatch.setattr(mod, "_SLOW_CALL_S", 0.3)
+        async with _server() as srv:
+            service = srv.server.iserver.subscription_service
+            original = service.create_monitored_items
+
+            async def slow(params, read_denial=None):
+                await asyncio.sleep(0.1 * len(params.ItemsToCreate))
+                return await original(params, read_denial)
+
+            service.create_monitored_items = slow
+            with caplog.at_level(logging.WARNING, logger="app.drivers.opcua_driver"):
+                driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: _good(rec, srv), 10)
+                assert driver._items_per_call == 4
+                assert any("took" in r.getMessage() and "8 monitored items" in r.getMessage()
+                           for r in caplog.records)
+            finally:
+                await driver.disconnect()
+
+
+async def test_failed_recreate_makes_a_new_subscription():
+    async with _server() as srv:
+        driver, rec = await _connect(srv)
+        try:
+            await _wait_for(lambda: _good(rec, srv))
+            sub = driver._subs[0]
+            service = srv.server.iserver.subscription_service
+            original = service.create_subscription
+
+            async def refuse_once(*args, **kwargs):
+                service.create_subscription = original
+                raise TimeoutError()
+
+            service.create_subscription = refuse_once
+            with pytest.raises(Exception):
+                await sub.recreate()
+            assert sub not in driver._subs and sub not in driver._client._subscriptions
+            await _wait_for(lambda: len(driver._subs) == 1 and driver._subs[0] is not sub, 5)
+            await _wait_for(lambda: driver.subscription_status["subscribed"] == 8, 5)
+            await srv.write("t3", 33.0)
+            await _wait_for(lambda: rec.latest.get(srv.address("t3")) == (33.0, "good"), 5)
+        finally:
+            await driver.disconnect()
+
+
+async def test_connection_loss_reason_is_logged(caplog):
+    driver = OpcuaDriver("plc", {"endpoint": "opc.tcp://localhost:4840"})
+    with caplog.at_level(logging.WARNING, logger="app.drivers.opcua_driver"):
+        await driver._on_connection_lost(TimeoutError())
+        await driver._on_connection_lost(ConnectionError("transport lost"))
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "did not answer the connection check within 10 s" in text
+    assert "closed by the server or the network" in text

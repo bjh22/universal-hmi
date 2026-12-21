@@ -91,6 +91,14 @@ _SYNC_DEBOUNCE_S = 0.2
 # the connection (December 21, 2026). Smaller calls keep each one short.
 _ITEMS_PER_CALL = 250
 
+# The first create/modify/delete call sends this many items; later calls grow
+# (up to the cap above) while the server answers quickly and shrink when it is slow,
+# so each call stays well inside the connection check's wait. A CODESYS PLC took
+# more than 5 s for 250 array-of-struct members (December 21, 2026).
+_FIRST_ITEMS_PER_CALL = 50
+_SLOW_CALL_S = 2.0
+_FAST_CALL_S = 0.5
+
 # Seconds a single OPC UA request may take before it fails (asyncua's default is 4).
 _REQUEST_TIMEOUT = 10.0
 
@@ -98,7 +106,7 @@ _REQUEST_TIMEOUT = 10.0
 # this long for each answer. asyncua's default of 1 s dropped the connection while
 # a busy PLC was still working on a large request. Tags still go bad within about
 # a second of a lost connection, from the dead-subscription check.
-_WATCHDOG_INTERVAL = 5.0
+_WATCHDOG_INTERVAL = 10.0
 
 # Server capability nodes read and logged on connect. Missing or 0 means the
 # server reports no limit (OPC UA Part 5, ServerCapabilities and OperationLimits).
@@ -297,7 +305,13 @@ def _subscription_class() -> Any:
                         # a subscription that is being replaced
                         async with lock:
                             self._monitored_items.clear()
-                            await super().recreate()
+                            try:
+                                await super().recreate()
+                            except BaseException:
+                                # Left without a server id, asyncua would never try
+                                # it again: the driver makes a new one instead
+                                self.driver._abandon_subscription(self)
+                                raise
                 finally:
                     if self.driver is not None:
                         self.driver._sync_event.set()
@@ -398,8 +412,10 @@ class OpcuaDriver(ProtocolDriver):
         # server's MaxMonitoredItemsPerCall if lower, halved if a call still fails
         self._configured_items_per_call = max(
             1, int(config.get("items_per_call", _ITEMS_PER_CALL) or _ITEMS_PER_CALL))
-        self._items_per_call = self._configured_items_per_call
+        self._max_items_per_call = self._configured_items_per_call
+        self._items_per_call = min(_FIRST_ITEMS_PER_CALL, self._max_items_per_call)
         self._request_timeout = float(config.get("request_timeout", _REQUEST_TIMEOUT))
+        self._watchdog_interval = float(config.get("watchdog_interval", _WATCHDOG_INTERVAL))
         # Usually one subscription; more only when the server says one is full
         self._subs: list[Any] = []
         self._full: set[int] = set()  # id() of subscriptions the server called full
@@ -465,8 +481,9 @@ class OpcuaDriver(ProtocolDriver):
             self._client = Client(
                 url=url,
                 timeout=self._request_timeout,
-                watchdog_intervall=float(self.config.get("watchdog_interval", _WATCHDOG_INTERVAL)),
+                watchdog_intervall=self._watchdog_interval,
             )
+            self._client.connection_lost_callback = self._on_connection_lost
             # Session timeout the server should keep a session for after the client
             # goes quiet. asyncua keeps a live session alive itself, and reuses it after
             # a short drop. It used to be 30 minutes: on a PLC test, sessions left by a
@@ -510,8 +527,9 @@ class OpcuaDriver(ProtocolDriver):
             await self._read_server_limits()
             self._apply_server_read_limit()
             server_cap = self.server_limits.get("MaxMonitoredItemsPerCall")
-            self._items_per_call = min(
+            self._max_items_per_call = min(
                 self._configured_items_per_call, server_cap or self._configured_items_per_call)
+            self._items_per_call = min(_FIRST_ITEMS_PER_CALL, self._max_items_per_call)
             # Subscribe to every address now, so values flow before connect returns
             await self._sync()
             self._sync_task = asyncio.create_task(self._sync_loop())
@@ -776,6 +794,32 @@ class OpcuaDriver(ProtocolDriver):
         self.revised_publishing_interval_ms = None
         self.revised_keepalive_count = None
 
+    def _abandon_subscription(self, sub: Any) -> None:
+        """Stop using a subscription that could not be re-created. Its tags are added
+        again, on a new subscription, by the next sync (the caller sets the event)."""
+        if sub in self._subs:
+            self._subs.remove(sub)
+        if self._client is not None and sub in self._client._subscriptions:
+            self._client._subscriptions.remove(sub)
+        self._last_publish.pop(id(sub), None)
+        self._dead.discard(id(sub))
+        self._full.discard(id(sub))
+        for item in [i for i in self._items.values() if i.sub is sub]:
+            self._drop_item(item)
+        logger.warning(f"OPC UA driver {self.name}: could not re-create a subscription; "
+                       f"making a new one")
+
+    async def _on_connection_lost(self, exc: Exception) -> None:
+        """Say why asyncua decided the connection was lost (called before it reconnects)."""
+        if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+            why = (f"the server did not answer the connection check within "
+                   f"{self._watchdog_interval:g} s")
+        elif isinstance(exc, ConnectionError):
+            why = "the connection was closed by the server or the network"
+        else:
+            why = repr(exc)
+        logger.warning(f"OPC UA driver {self.name}: connection lost because {why}")
+
     def _wanted(self, options: dict) -> tuple[float | None, int]:
         """Deadband and queue size an address should have."""
         deadband = options.get("deadband")
@@ -943,15 +987,17 @@ class OpcuaDriver(ProtocolDriver):
             await self._create_items(add)
 
     async def _in_chunks(self, items: list, call: Any) -> list:
-        """Run call(chunk) over items in calls of at most the server's
-        MaxMonitoredItemsPerCall, halving the chunk when the server says a call has
-        too many operations. Returns the results in order; each item of a chunk whose
-        call failed for another reason gets the exception."""
+        """Run call(chunk) over items in chunks sized to how fast the server answers:
+        doubling (up to the cap) after a quick call, halving after a slow one, a
+        refused one (too many operations) or one with no answer. Returns the results
+        in order; each item of a chunk whose call failed otherwise gets the
+        exception, and after a lost connection every remaining item does."""
         results: list = []
         i = 0
         while i < len(items):
             size = self._items_per_call
             chunk = items[i:i + size]
+            started = time.monotonic()
             try:
                 out = await call(chunk)
             except Exception as e:
@@ -959,6 +1005,8 @@ class OpcuaDriver(ProtocolDriver):
                 timed_out = isinstance(e, (asyncio.TimeoutError, TimeoutError))
                 if (too_large or timed_out) and len(chunk) > 1:
                     self._items_per_call = max(1, len(chunk) // 2)
+                    # Never grow back to a size the server refused or couldn't answer
+                    self._max_items_per_call = (len(chunk) - 1) if too_large else self._items_per_call
                     why = _status_name(e.code) if too_large else _NO_ANSWER
                     logger.warning(
                         f"OPC UA driver {self.name}: {len(chunk)} monitored items in one "
@@ -968,7 +1016,21 @@ class OpcuaDriver(ProtocolDriver):
                         # Give the server time to finish the call the client gave up on
                         await asyncio.sleep(self._request_timeout)
                     continue
+                if isinstance(e, ConnectionError):
+                    results.extend([e] * (len(items) - i))
+                    break
                 out = [e] * len(chunk)
+            else:
+                took = time.monotonic() - started
+                if took > _SLOW_CALL_S and len(chunk) > 1:
+                    self._items_per_call = max(1, len(chunk) // 2)
+                    self._max_items_per_call = self._items_per_call
+                    logger.warning(
+                        f"OPC UA driver {self.name}: the server took {took:.1f} s for "
+                        f"{len(chunk)} monitored items; sending {self._items_per_call} per call"
+                    )
+                elif took < _FAST_CALL_S and len(chunk) == size:
+                    self._items_per_call = min(self._max_items_per_call, size * 2)
             results.extend(out if out is not None else [None] * len(chunk))
             i += len(chunk)
         return results
