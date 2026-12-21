@@ -286,6 +286,25 @@ _RETRY_TRANSIENT_S = 10.0
 _STATS_INTERVAL_S = 30.0
 
 
+def _stop_client_tasks(client: Any) -> None:
+    """Make sure nothing of a closed client keeps running. A slow PLC can take longer
+    than _CLOSE_TIMEOUT to close the session, and the cut-off close left asyncua's
+    publish loop asking a closed connection every second (December 21, 2026)."""
+    for name in ("_supervisor_task", "_stale_watchdog_task", "_renew_channel_task"):
+        task = getattr(client, name, None)
+        if task is not None and not task.done():
+            task.cancel()
+    uaclient = getattr(client, "uaclient", None)
+    for session in list(getattr(uaclient, "_sessions", {}).values()):
+        task = getattr(session, "_publish_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+    try:
+        client.disconnect_socket()
+    except Exception:
+        pass
+
+
 class _PublishStats:
     """Counts what the server's publish responses carry, for a periodic log line
     that shows whether changes arrive every publishing interval or seconds apart,
@@ -578,6 +597,8 @@ class OpcuaDriver(ProtocolDriver):
             await asyncio.wait_for(client.disconnect(), timeout=_CLOSE_TIMEOUT)
         except Exception as e:
             logger.debug(f"OPC UA driver {self.name}: closing old client failed ({e})")
+        finally:
+            _stop_client_tasks(client)
 
     async def connect(self):
         await self._close_client()

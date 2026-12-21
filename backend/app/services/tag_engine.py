@@ -825,7 +825,12 @@ class TagEngine:
         return TagValue(tag_id=0, name=name, value=value, data_type=data_type)
 
     async def reload(self, session: AsyncSession):
-        """Reload all tags from the database (e.g. after a project load/switch)."""
+        """Reload all tags from the database (e.g. after a project load/switch), and
+        restart the data source drivers so the old project's connections close and
+        the new project's data sources connect."""
+        dm = self._driver_manager
+        if dm is not None and hasattr(dm, "disconnect_all"):
+            await dm.disconnect_all()
         await self.stop_simulation()
         self._tags.clear()
         self._values.clear()
@@ -834,6 +839,9 @@ class TagEngine:
         self._pending_broadcasts = {}
         await self.load_tags(session)
         self._tags_changed()
+        if dm is not None and hasattr(dm, "load_and_connect"):
+            await dm.load_and_connect(session)
+            await self.load_datasource_meta(session)
         await self.start_simulation()
         # Push full snapshot to all WebSocket subscribers
         snapshot = self.get_all_values()
