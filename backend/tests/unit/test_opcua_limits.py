@@ -11,7 +11,7 @@ import time
 import pytest
 
 from app.drivers.opcua_driver import OpcuaDriver
-from tests.opcua_test_server import local_opcua_server
+from tests.opcua_test_server import free_port, local_opcua_server
 
 NAMES = [f"t{i}" for i in range(8)]
 
@@ -213,3 +213,83 @@ def test_interval_settings_fall_back_to_default(raw, expected):
     driver = OpcuaDriver("PLC", config)
     assert driver.publishing_interval_ms == expected
     assert driver.sampling_interval_ms == expected
+
+
+
+class TestBusyPlc:
+    """A CODESYS PLC with 4,674 tags dropped the connection during the first
+    1,000-item call and then failed every reconnect (December 21, 2026)."""
+
+    async def test_calls_are_small_and_the_connection_check_is_patient(self):
+        async with _server() as srv:
+            await srv.set_limit("MaxMonitoredItemsPerCall", 1000)
+            driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: _good(rec, srv))
+                assert driver._items_per_call == 250
+                assert driver._client._watchdog_intervall == 5.0
+                assert driver._client.uaclient._timeout == 10.0
+                assert driver._client.session_timeout <= 120_000
+            finally:
+                await driver.disconnect()
+
+    async def test_server_limit_below_the_setting_wins(self):
+        async with _server() as srv:
+            await srv.set_limit("MaxMonitoredItemsPerCall", 100)
+            driver, rec = await _connect(srv, items_per_call=500)
+            try:
+                assert driver._items_per_call == 100
+            finally:
+                await driver.disconnect()
+
+    async def test_slow_calls_are_split(self, caplog):
+        async with _server() as srv:
+            service = srv.server.iserver.subscription_service
+            original = service.create_monitored_items
+
+            async def slow_when_big(params, read_denial=None):
+                if len(params.ItemsToCreate) > 2:
+                    await asyncio.sleep(1.0)
+                    raise RuntimeError("too slow")  # never reached: the client gave up
+                return await original(params, read_denial)
+
+            service.create_monitored_items = slow_when_big
+            with caplog.at_level(logging.WARNING, logger="app.drivers.opcua_driver"):
+                driver, rec = await _connect(srv, request_timeout=0.5)
+            try:
+                await _wait_for(lambda: _good(rec, srv), 15)
+                assert driver.subscription_status["subscribed"] == 8
+                assert driver._items_per_call <= 2
+                assert any("no answer from the server in time" in r.getMessage() for r in caplog.records)
+            finally:
+                await driver.disconnect()
+
+    async def test_restart_recreates_more_items_than_fit_in_one_call(self):
+        port = free_port()
+        async with local_opcua_server({n: float(i) for i, n in enumerate(NAMES)}, port=port) as srv:
+            await srv.set_limit("MaxMonitoredItemsPerCall", 3)
+            srv.limit_monitored_items(per_call=3)
+            driver, rec = await _connect(srv)
+            await _wait_for(lambda: _good(rec, srv))
+        try:
+            await _wait_for(lambda: not driver.connected, 5)
+            # A new server process: the session and subscription are gone, so asyncua
+            # re-creates the subscription; the items must come back in calls of 3.
+            async with local_opcua_server({n: 100.0 + i for i, n in enumerate(NAMES)}, port=port) as srv2:
+                await srv2.set_limit("MaxMonitoredItemsPerCall", 3)
+                srv2.limit_monitored_items(per_call=3)
+                await _wait_for(
+                    lambda: all(rec.latest.get(srv2.address(n)) == (100.0 + i, "good")
+                                for i, n in enumerate(NAMES)), 25)
+                status = driver.subscription_status
+                assert (status["subscribed"], status["refused"]) == (8, 0)
+                assert sum(srv2.monitored_item_counts()) == 8
+        finally:
+            await driver.disconnect()
+
+
+def test_transient_refusals_have_readable_reasons():
+    from app.drivers.opcua_driver import _refusal_reason
+
+    assert _refusal_reason(TimeoutError()) == "no answer from the server in time"
+    assert _refusal_reason(ConnectionError("Connection is closed")) == "connection lost while subscribing"

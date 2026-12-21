@@ -50,6 +50,9 @@ _RECONNECT_REQUEST_TIMEOUT = 5.0
 # Longest wait (s) between asyncua's reconnect attempts
 _RECONNECT_MAX_DELAY = 30.0
 
+# Session timeout (ms) the client asks for; see connect()
+_SESSION_TIMEOUT_MS = 2 * 60 * 1000
+
 # Subscription defaults (per data source in its JSON config). The server sends
 # what changed every publishing interval and checks each value every sampling
 # interval; together with the tag engine's send window they set PLC-to-screen time.
@@ -75,8 +78,20 @@ _HEALTH_CHECK_INTERVAL_S = 0.5
 # so a project load or bulk edit is one round of calls, not hundreds
 _SYNC_DEBOUNCE_S = 0.2
 
-# Monitored items per call when the server reports no MaxMonitoredItemsPerCall
-_ITEMS_PER_CALL = 1000
+# Monitored items per create/modify/delete call. The server's
+# MaxMonitoredItemsPerCall can be higher, but a CODESYS PLC took more than a second
+# for 1,000 items, long enough for asyncua's connection check to give up and drop
+# the connection (December 21, 2026). Smaller calls keep each one short.
+_ITEMS_PER_CALL = 250
+
+# Seconds a single OPC UA request may take before it fails (asyncua's default is 4).
+_REQUEST_TIMEOUT = 10.0
+
+# Seconds between asyncua's checks that the server still answers; it also waits
+# this long for each answer. asyncua's default of 1 s dropped the connection while
+# a busy PLC was still working on a large request. Tags still go bad within about
+# a second of a lost connection, from the dead-subscription check.
+_WATCHDOG_INTERVAL = 5.0
 
 # Server capability nodes read and logged on connect. Missing or 0 means the
 # server reports no limit (OPC UA Part 5, ServerCapabilities and OperationLimits).
@@ -220,10 +235,50 @@ def _refusal_reason(result: Any) -> str:
     """Why the server refused, e.g. "no such node on the server (BadNodeIdUnknown)"."""
     code = _code(result)
     if code is None:
-        return str(result)
+        if isinstance(result, (asyncio.TimeoutError, TimeoutError)):
+            return _NO_ANSWER
+        if isinstance(result, ConnectionError):
+            return _CONNECTION_LOST
+        return str(result) or type(result).__name__
     name = _status_name(code)
     text = _REFUSAL_TEXT.get(name)
     return f"{text} ({name})" if text else name
+
+
+# Refusals that are not the server's answer: tried again after _RETRY_TRANSIENT_S
+_NO_ANSWER = "no answer from the server in time"
+_CONNECTION_LOST = "connection lost while subscribing"
+_TRANSIENT_REFUSALS = (_NO_ANSWER, _CONNECTION_LOST)
+_RETRY_TRANSIENT_S = 10.0
+
+_SUBSCRIPTION_CLASS: Any = None
+
+
+def _subscription_class() -> Any:
+    """asyncua's Subscription, except that a re-create after a reconnect or a stale
+    subscription makes the subscription empty and lets the driver add the items back.
+
+    asyncua re-creates every monitored item in one call. With more items than the
+    server's MaxMonitoredItemsPerCall that call is refused, and asyncua then keeps
+    the items listed as if they still existed. The driver adds them back in chunks.
+    """
+    global _SUBSCRIPTION_CLASS
+    if _SUBSCRIPTION_CLASS is None:
+        from asyncua.common.subscription import Subscription
+
+        class _DriverSubscription(Subscription):
+            driver: Any = None
+
+            async def recreate(self) -> None:
+                self._monitored_items.clear()
+                try:
+                    await super().recreate()
+                finally:
+                    if self.driver is not None:
+                        self.driver._sync_event.set()
+
+        _SUBSCRIPTION_CLASS = _DriverSubscription
+    return _SUBSCRIPTION_CLASS
 
 
 class _Handler:
@@ -314,9 +369,12 @@ class OpcuaDriver(ProtocolDriver):
         # server's own limit)
         self._configured_items_per_subscription = int(
             config.get("max_items_per_subscription", 0) or 0)
-        # Monitored items per create/modify/delete call: the server's
-        # MaxMonitoredItemsPerCall, halved if it still refuses a call
-        self._items_per_call = _ITEMS_PER_CALL
+        # Monitored items per create/modify/delete call: this setting, or the
+        # server's MaxMonitoredItemsPerCall if lower, halved if a call still fails
+        self._configured_items_per_call = max(
+            1, int(config.get("items_per_call", _ITEMS_PER_CALL) or _ITEMS_PER_CALL))
+        self._items_per_call = self._configured_items_per_call
+        self._request_timeout = float(config.get("request_timeout", _REQUEST_TIMEOUT))
         # Usually one subscription; more only when the server says one is full
         self._subs: list[Any] = []
         self._full: set[int] = set()  # id() of subscriptions the server called full
@@ -379,13 +437,18 @@ class OpcuaDriver(ProtocolDriver):
             from asyncua import Client
 
             url = _endpoint_url(self.config.get("endpoint"), self.config.get("port"))
-            self._client = Client(url=url)
-            # Request a 30-minute session timeout from the server (milliseconds).
-            # The asyncua library sends periodic keepalive requests to renew the
-            # session, but if polling stops or the network blips, a longer timeout
-            # gives the session more time to survive.
-            session_timeout = self.config.get("session_timeout", 30 * 60 * 1000)
-            self._client.session_timeout = session_timeout
+            self._client = Client(
+                url=url,
+                timeout=self._request_timeout,
+                watchdog_intervall=float(self.config.get("watchdog_interval", _WATCHDOG_INTERVAL)),
+            )
+            # Session timeout the server should keep a session for after the client
+            # goes quiet. asyncua keeps a live session alive itself, and reuses it after
+            # a short drop. It used to be 30 minutes: on a PLC test, sessions left by a
+            # dropped connection and failed reconnects stayed on the PLC that long and
+            # used up its connections (December 21, 2026).
+            self._client.session_timeout = float(
+                self.config.get("session_timeout", _SESSION_TIMEOUT_MS))
 
             security_policy = self.config.get("security_policy")
             if security_policy:
@@ -421,8 +484,9 @@ class OpcuaDriver(ProtocolDriver):
             self._read_batch_size = self._configured_read_batch_size
             await self._read_server_limits()
             self._apply_server_read_limit()
-            self._items_per_call = (
-                self.server_limits.get("MaxMonitoredItemsPerCall") or _ITEMS_PER_CALL)
+            server_cap = self.server_limits.get("MaxMonitoredItemsPerCall")
+            self._items_per_call = min(
+                self._configured_items_per_call, server_cap or self._configured_items_per_call)
             # Subscribe to every address now, so values flow before connect returns
             await self._sync()
             self._sync_task = asyncio.create_task(self._sync_loop())
@@ -711,7 +775,14 @@ class OpcuaDriver(ProtocolDriver):
         after a reconnect, and when refused tags should be tried again."""
         try:
             while True:
-                await self._sync_event.wait()
+                # Tags refused for lack of an answer, not by the server, get another
+                # try after a pause, so a busy PLC isn't left with bad tags.
+                transient = any(r in _TRANSIENT_REFUSALS for r in self.refused.values())
+                try:
+                    await asyncio.wait_for(
+                        self._sync_event.wait(), _RETRY_TRANSIENT_S if transient else None)
+                except asyncio.TimeoutError:
+                    pass
                 await asyncio.sleep(_SYNC_DEBOUNCE_S)
                 self._sync_event.clear()
                 try:
@@ -750,7 +821,6 @@ class OpcuaDriver(ProtocolDriver):
         the server revises the publishing interval, and then a dead subscription would
         go unnoticed for many minutes."""
         from asyncua import ua
-        from asyncua.common.subscription import Subscription
 
         params = ua.CreateSubscriptionParameters()
         params.RequestedPublishingInterval = self.publishing_interval_ms
@@ -760,7 +830,8 @@ class OpcuaDriver(ProtocolDriver):
         params.PublishingEnabled = True
         params.Priority = 0
         handler = _Handler(self)
-        sub = Subscription(self._client.uaclient.session, params, handler)
+        sub = _subscription_class()(self._client.uaclient.session, params, handler)
+        sub.driver = self
         handler.sub = sub
         # Note every publish, keep-alives included, for the dead-subscription check.
         # asyncua looks the callback up on the instance, also when it restores or
@@ -850,13 +921,18 @@ class OpcuaDriver(ProtocolDriver):
             try:
                 out = await call(chunk)
             except Exception as e:
-                if _is_batch_too_large(e) and len(chunk) > 1:
+                too_large = _is_batch_too_large(e)
+                timed_out = isinstance(e, (asyncio.TimeoutError, TimeoutError))
+                if (too_large or timed_out) and len(chunk) > 1:
                     self._items_per_call = max(1, len(chunk) // 2)
+                    why = _status_name(e.code) if too_large else _NO_ANSWER
                     logger.warning(
-                        f"OPC UA driver {self.name}: server refused {len(chunk)} monitored "
-                        f"items in one call ({_status_name(e.code)}); "
-                        f"sending {self._items_per_call} per call"
+                        f"OPC UA driver {self.name}: {len(chunk)} monitored items in one "
+                        f"call failed ({why}); sending {self._items_per_call} per call"
                     )
+                    if timed_out:
+                        # Give the server time to finish the call the client gave up on
+                        await asyncio.sleep(self._request_timeout)
                     continue
                 out = [e] * len(chunk)
             results.extend(out if out is not None else [None] * len(chunk))
