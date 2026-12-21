@@ -526,3 +526,25 @@ class TestPublishPipeline:
             await driver.disconnect()
             await asyncio.sleep(0.1)
             assert all(t.done() for t in tasks)
+
+
+def test_publish_stats_report_value_age_and_more_waiting():
+    from datetime import datetime, timedelta, timezone
+
+    from asyncua import ua
+    from app.drivers.opcua_driver import _PublishStats
+
+    stats = _PublishStats()
+    old = datetime.now(timezone.utc) - timedelta(seconds=3)
+    item = ua.MonitoredItemNotification()
+    item.Value = ua.DataValue(ua.Variant(1.0), SourceTimestamp=old)
+    data = ua.DataChangeNotification()
+    data.MonitoredItems = [item]
+    result = ua.PublishResult()
+    result.MoreNotifications = True
+    result.NotificationMessage = ua.NotificationMessage()
+    result.NotificationMessage.NotificationData = [data]
+    stats.note(result)
+    line = stats.line(time.monotonic())
+    assert "1 said the server had more changes waiting" in line
+    assert "3.0 to 3.0 s old on arrival" in line

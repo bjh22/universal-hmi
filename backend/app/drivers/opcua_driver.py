@@ -282,7 +282,12 @@ _STATS_INTERVAL_S = 30.0
 
 class _PublishStats:
     """Counts what the server's publish responses carry, for a periodic log line
-    that shows whether changes arrive every publishing interval or seconds apart."""
+    that shows whether changes arrive every publishing interval or seconds apart,
+    how old the values already are when they arrive (by the server's own
+    timestamps, so any difference between the two clocks is included), and whether
+    the server says it has more notifications waiting than it sent."""
+
+    _MAX_AGES = 5000
 
     def __init__(self) -> None:
         self.reset(time.monotonic())
@@ -292,15 +297,32 @@ class _PublishStats:
         self.publishes = 0
         self.with_changes = 0
         self.values = 0
+        self.more_waiting = 0
         self.longest_gap = 0.0
+        self.ages: list[float] = []
         self._last_change_at: float | None = None
 
     def note(self, result: Any) -> None:
+        from datetime import datetime, timezone
+
         self.publishes += 1
+        if getattr(result, "MoreNotifications", False):
+            self.more_waiting += 1
         message = getattr(result, "NotificationMessage", None)
         count = 0
+        wall = datetime.now(timezone.utc)
         for data in getattr(message, "NotificationData", None) or []:
-            count += len(getattr(data, "MonitoredItems", None) or [])
+            items = getattr(data, "MonitoredItems", None) or []
+            count += len(items)
+            for item in items:
+                value = getattr(item, "Value", None)
+                stamp = (getattr(value, "SourceTimestamp", None)
+                         or getattr(value, "ServerTimestamp", None))
+                if stamp is None or len(self.ages) >= self._MAX_AGES:
+                    continue
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                self.ages.append((wall - stamp).total_seconds())
         if not count:
             return
         now = time.monotonic()
@@ -312,9 +334,17 @@ class _PublishStats:
 
     def line(self, now: float) -> str:
         span = now - self.since
-        return (f"last {span:.0f} s: {self.publishes} publish responses, "
+        text = (f"last {span:.0f} s: {self.publishes} publish responses, "
                 f"{self.with_changes} with changes ({self.values} values), longest gap "
                 f"between responses with changes {self.longest_gap:.1f} s")
+        if self.more_waiting:
+            text += f"; {self.more_waiting} said the server had more changes waiting"
+        if self.ages:
+            ages = sorted(self.ages)
+            text += (f"; by the server's timestamps the values were {ages[0]:.1f} to "
+                     f"{ages[-1]:.1f} s old on arrival (median {ages[len(ages) // 2]:.1f} s, "
+                     f"includes any clock difference)")
+        return text
 
 
 _SUBSCRIPTION_CLASS: Any = None
