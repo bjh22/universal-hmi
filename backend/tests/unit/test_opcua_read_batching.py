@@ -1,4 +1,4 @@
-"""OPC UA direct reads (job guards, upload from machine) stay fast and survive
+"""OPC UA direct reads (job guards, Capture from Machine) stay fast and survive
 bad addresses (issue #208). Live values come from subscriptions, not reads."""
 
 import logging

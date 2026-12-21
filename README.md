@@ -231,7 +231,8 @@ The backend is configured via environment variables (prefixed with `HMI_`) or a 
 | `HMI_SECRET_KEY` | `change-me-in-production` | Security key for login tokens — change this on production systems |
 | `HMI_ACCESS_TOKEN_EXPIRE_MINUTES` | `480` | How long a login session lasts before requiring re-login (480 = 8 hours) |
 | `HMI_AUTO_LOGOUT_MINUTES` | `30` | Minutes of inactivity before the browser auto-logs out the user |
-| `HMI_WS_UPDATE_INTERVAL_MS` | `500` | How often live tag values are pushed to browsers (500 = twice per second) |
+| `HMI_WS_UPDATE_INTERVAL_MS` | `500` | How often simulated tags change and Modbus/EtherNet/IP data sources are read (500 = twice per second). OPC-UA values arrive by subscription instead |
+| `HMI_WS_SEND_WINDOW_MS` | `50` | After a value changes, how long the server collects more changes before sending them to the browsers in one message. Raise to 100 on a slow touch panel |
 | `HMI_HOST` | `0.0.0.0` | Network address to listen on (`0.0.0.0` = accept connections from any network interface) |
 | `HMI_PORT` | `8080` | TCP port the server listens on |
 | `HMI_DEBUG` | `false` | Enable verbose logging and auto-reload on code changes (development only) |

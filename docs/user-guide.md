@@ -220,7 +220,7 @@ The HMI does not poll an OPC-UA PLC. When an OPC-UA data source connects, the HM
 - **Alarms** are checked as each change arrives, so a short alarm pulse is still caught.
 - **Deadband:** a tag's deadband is sent to the PLC, so the PLC stops sending small changes below it. This matters most for noisy analog values.
 - **Timestamps** come from the HMI's own clock, not the PLC's, because some PLCs have no real-time clock.
-- **Job downloads and Upload from Machine** read their values from the PLC once, at the moment you press the button. If a download condition or a value can't be read, the HMI stops and tells you which tag, rather than guessing.
+- **Job downloads and Capture from Machine** read their values from the PLC once, at the moment you press the button. If a download condition or a value can't be read, the HMI stops and tells you which tag, rather than guessing.
 - **Reconnects:** if the connection drops, the HMI reconnects by itself and subscribes again. Tags show `bad` quality while the PLC is unreachable.
 
 #### Advanced settings

@@ -46,7 +46,7 @@ npx vitest run
 ## How it connects to the backend
 
 - **HTTP API calls** (`src/lib/api.ts`) — for reading/writing configuration (tags, screens, users, settings)
-- **WebSocket** (`src/hooks/useWebSocket.ts`) — for receiving live tag values and alarm updates in real time (500ms push cycle)
+- **WebSocket** (`src/hooks/useWebSocket.ts`) — for receiving live tag values and alarm updates in real time (changes are pushed as they happen, batched every 50 ms)
 
 During development, the Vite dev server (port 5173) proxies API and WebSocket requests to the backend (port 8080). In production, the backend serves the compiled frontend files directly.
 

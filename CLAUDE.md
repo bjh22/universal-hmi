@@ -120,7 +120,8 @@ Environment variables prefixed with `HMI_` (or `.env` file):
 - `HMI_SECRET_KEY` — JWT signing key
 - `HMI_ACCESS_TOKEN_EXPIRE_MINUTES` — 480 (8 hours)
 - `HMI_AUTO_LOGOUT_MINUTES` — 30 (inactivity auto-logout)
-- `HMI_WS_UPDATE_INTERVAL_MS` — 500 (tag update frequency)
+- `HMI_WS_UPDATE_INTERVAL_MS` — 500 (simulation and Modbus/EtherNet/IP poll rate; OPC UA uses subscriptions)
+- `HMI_WS_SEND_WINDOW_MS` — 50 (how long changes are collected before one tag_update goes to the browsers)
 - `HMI_TREND_RETENTION_DAYS` — 90
 - `HMI_AUDIT_RETENTION_DAYS`, `HMI_ALARM_RETENTION_DAYS` — 365
 - `HMI_SCRIPT_TIMEOUT_SECONDS` — 5
@@ -135,7 +136,7 @@ The full endpoint catalog lives in [DEVELOPER.md → API Reference](DEVELOPER.md
 
 ## Key Backend Services
 
-- **TagEngine** (`services/tag_engine.py`): In-memory tag store, simulation engine (static/ramp/sine/random/toggle/enum_cycle/accum/script), 500ms update cycle, publishes to WebSocket subscribers. Internal tags (no data source, no simulation) are nonvolatile — values are persisted to the database via `persisted_value` column and restored on startup
+- **TagEngine** (`services/tag_engine.py`): In-memory tag store, simulation engine (static/ramp/sine/random/toggle/enum_cycle/accum/script) on a 500ms cycle, `ingest()` for values pushed by OPC UA subscriptions and polled Modbus/EtherNet/IP, and a send window (50ms) that batches changes to WebSocket subscribers. Internal tags (no data source, no simulation) are nonvolatile — values are persisted to the database via `persisted_value` column and restored on startup
 - **AlarmService** (`services/alarm_service.py`): Boolean alarm evaluation — each alarm-enabled tag is compared against its `trigger_on` value (default `true`). Analog threshold alarming is handled on the PLC side and reported to the HMI as boolean fault flags. State machine with four states: `active_unacked`, `active_acked`, `inactive_unacked` (alarm clears before acknowledgment), `inactive` (cleared). History recording. Supports external callbacks (e.g., ProductionService) via `add_alarm_callback()`. Includes a `_help_cache` for fault help dialog data (image/text) broadcast via WebSocket.
 - **ReportingService** (`services/reporting_service.py`): Stateless on-demand report computation from trend data and alarm history. Computes OEE, rate, count, uptime (machine cycling), downtime (machine faulted), and idle time (neither) for arbitrary timeframes. Supports downtime exception faults with 5-minute cap — time beyond 5 minutes counts as idle. No background loops; all metrics computed at query time from existing trend_data and alarm_history tables. Production settings (tag bindings, cycling tag, exception tags, target rate, top bar controls) stored in `app_settings` table.
 - **TrendService** (`services/trend_service.py`): Time-series sampling, 90-day retention

@@ -8,7 +8,7 @@ the variable path remains the same.
 Live values come from OPC UA subscriptions: the driver keeps one monitored item
 per tag address and pushes every change to the tag engine as the server reports
 it. Nothing is polled. read_tags_direct() reads the PLC once, for the few places
-that need the value at that moment (job download guards, upload from machine).
+that need the value at that moment (job download guards, Capture from Machine).
 
 Browsing supports both full-tree and lazy (one-level) modes with caching.
 """
@@ -786,7 +786,7 @@ class OpcuaDriver(ProtocolDriver):
         """Read tags from the PLC now, in as few Read requests as the server allows.
 
         For the places that need the PLC's value at that moment, once per button
-        press: job download guards and upload from machine. None for any tag that
+        press: job download guards and Capture from Machine. None for any tag that
         can't be read.
         """
         result: dict[str, Any] = {}
