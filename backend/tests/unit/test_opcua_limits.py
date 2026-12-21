@@ -339,7 +339,8 @@ class TestRecreateWhileAdding:
                 sub.last_publish_at = time.monotonic() - 60
                 async with driver._sync_lock:
                     assert sub.is_stale(1.5) is False
-                assert sub.is_stale(1.5) is True
+                # Not after the add either: asyncua never re-creates it (see is_stale)
+                assert sub.is_stale(1.5) is False
             finally:
                 await driver.disconnect()
 
@@ -547,4 +548,24 @@ def test_publish_stats_report_value_age_and_more_waiting():
     stats.note(result)
     line = stats.line(time.monotonic())
     assert "1 said the server had more changes waiting" in line
-    assert "3.0 to 3.0 s old on arrival" in line
+    assert "up to 0.0 s staler than the freshest one" in line
+
+
+async def test_long_quiet_subscription_is_made_again(monkeypatch):
+    import app.drivers.opcua_driver as mod
+
+    monkeypatch.setattr(mod, "_HEALTH_CHECK_INTERVAL_S", 0.05)
+    monkeypatch.setattr(mod, "_RECREATE_AFTER_S", 0.5)
+    async with _server() as srv:
+        driver, rec = await _connect(srv)
+        try:
+            await _wait_for(lambda: _good(rec, srv))
+            sub = driver._subs[0]
+            old_id = sub.subscription_id
+            driver._last_publish[id(sub)] = time.monotonic() - 120
+            await _wait_for(lambda: sub.subscription_id not in (None, old_id), 10)
+            await _wait_for(lambda: driver.subscription_status["subscribed"] == 8, 10)
+            await srv.write("t4", 44.0)
+            await _wait_for(lambda: rec.latest.get(srv.address("t4")) == (44.0, "good"), 5)
+        finally:
+            await driver.disconnect()

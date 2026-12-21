@@ -88,6 +88,10 @@ _MAX_NOTIFICATIONS_PER_PUBLISH = 10000
 _DEAD_SUBSCRIPTION_MARGIN = 2.0
 _MIN_DEAD_AFTER_S = 2.0
 _HEALTH_CHECK_INTERVAL_S = 0.5
+# A subscription silent this long on a connection that still answers is made again
+_RECREATE_AFTER_S = 60.0
+# Pause between the calls that add or change monitored items (see _in_chunks)
+_BETWEEN_CALLS_S = 0.2
 
 # Wait this long after a tag-list change before updating the monitored items,
 # so a project load or bulk edit is one round of calls, not hundreds
@@ -340,10 +344,13 @@ class _PublishStats:
         if self.more_waiting:
             text += f"; {self.more_waiting} said the server had more changes waiting"
         if self.ages:
+            # The PLC's clock may be far off, so measure from the freshest value:
+            # how much older than it the others were when they arrived
             ages = sorted(self.ages)
-            text += (f"; by the server's timestamps the values were {ages[0]:.1f} to "
-                     f"{ages[-1]:.1f} s old on arrival (median {ages[len(ages) // 2]:.1f} s, "
-                     f"includes any clock difference)")
+            freshest = ages[0]
+            text += (f"; values arrived up to {ages[-1] - freshest:.1f} s staler than the "
+                     f"freshest one (median {ages[len(ages) // 2] - freshest:.1f} s), by the "
+                     f"server's timestamps")
         return text
 
 
@@ -366,12 +373,14 @@ def _subscription_class() -> Any:
             driver: Any = None
 
             def is_stale(self, margin: float) -> bool:
-                # While the driver is adding items, a busy PLC may publish late:
-                # re-creating the subscription then would pull it out from under
-                # the calls in progress.
-                if self.driver is not None and self.driver._sync_lock.locked():
-                    return False
-                return super().is_stale(margin)
+                # Never let asyncua re-create a quiet subscription. Re-creating it
+                # deletes every monitored item and adds them all again, which on a
+                # slow PLC (2,102 tags, 2 s per 50 items) is minutes of work, and on
+                # Ben's PLC a few quiet seconds turned into a dropped connection
+                # (December 21, 2026). A quiet subscription shows its tags bad
+                # (the driver's health check) and good again when it sends; a dead
+                # connection is caught by asyncua's connection check and reconnect.
+                return False
 
             async def recreate(self) -> None:
                 lock = self.driver._sync_lock if self.driver is not None else None
@@ -504,6 +513,8 @@ class OpcuaDriver(ProtocolDriver):
         self._stats = _PublishStats()
         # Extra Publish requests kept waiting at the server (see _PUBLISH_REQUESTS)
         self._publish_tasks: list[asyncio.Task] = []
+        self._recreate_task: asyncio.Task | None = None
+        self._calls_made = 0
         self._publish_session: Any = None
         # Sampling interval the server granted -> number of items (from create results)
         self._revised_sampling: dict[float, int] = {}
@@ -550,6 +561,9 @@ class OpcuaDriver(ProtocolDriver):
             if task is not None:
                 task.cancel()
         self._stop_publish_pipeline()
+        if self._recreate_task is not None:
+            self._recreate_task.cancel()
+            self._recreate_task = None
         self._forget_subscription()
         client, self._client = self._client, None
         if client is None:
@@ -976,6 +990,17 @@ class OpcuaDriver(ProtocolDriver):
                     SequenceNumber=params.NotificationMessage.SequenceNumber,
                 ))
 
+    async def _recreate_quiet(self, sub: Any) -> None:
+        try:
+            logger.warning(f"OPC UA driver {self.name}: a subscription has sent nothing for "
+                           f"{_RECREATE_AFTER_S:g} s; making it again")
+            await sub.recreate()
+        except Exception as e:
+            logger.warning(f"OPC UA driver {self.name}: making the subscription again failed ({e})")
+        finally:
+            self._last_publish[id(sub)] = time.monotonic()
+            self._recreate_task = None
+
     def _abandon_subscription(self, sub: Any) -> None:
         """Stop using a subscription that could not be re-created. Its tags are added
         again, on a new subscription, by the next sync (the caller sets the event)."""
@@ -1170,7 +1195,16 @@ class OpcuaDriver(ProtocolDriver):
         if modify:
             await self._modify_items(modify)
         if add:
+            started = time.monotonic()
+            calls_before = self._calls_made
+            logger.info(f"OPC UA driver {self.name}: subscribing {len(add)} tags, "
+                        f"{self._items_per_call} per call to start")
             await self._create_items(add)
+            took = time.monotonic() - started
+            done = sum(1 for addr, _, _ in add if addr in self._items)
+            logger.info(f"OPC UA driver {self.name}: subscribed {done} of {len(add)} tags in "
+                        f"{took:.1f} s over {self._calls_made - calls_before} calls "
+                        f"({self._items_per_call} per call now)")
 
     async def _in_chunks(self, items: list, call: Any) -> list:
         """Run call(chunk) over items in chunks sized to how fast the server answers:
@@ -1183,7 +1217,13 @@ class OpcuaDriver(ProtocolDriver):
         while i < len(items):
             size = self._items_per_call
             chunk = items[i:i + size]
+            if i:
+                # Leave the server a moment between calls to answer the Publish
+                # requests waiting there, so tags already added update on screen
+                # while a slow PLC works through the rest
+                await asyncio.sleep(_BETWEEN_CALLS_S)
             started = time.monotonic()
+            self._calls_made += 1
             try:
                 out = await call(chunk)
             except Exception as e:
@@ -1550,9 +1590,15 @@ class OpcuaDriver(ProtocolDriver):
                     self._stats.reset(now)
                 for sub in list(self._subs):
                     key = id(sub)
+                    silent = now - self._last_publish.get(key, now)
+                    if (key in self._dead and silent >= _RECREATE_AFTER_S
+                            and self._recreate_task is None):
+                        # Quiet for a minute on a connection that still answers: the
+                        # server may have dropped the subscription. Make it again
+                        # (asyncua itself never does, see is_stale).
+                        self._recreate_task = asyncio.create_task(self._recreate_quiet(sub))
                     if key in self._dead:
                         continue
-                    silent = now - self._last_publish.get(key, now)
                     if silent >= self._dead_after():
                         logger.warning(
                             f"OPC UA driver {self.name}: nothing from a subscription for "
