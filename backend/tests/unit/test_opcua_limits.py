@@ -293,3 +293,32 @@ def test_transient_refusals_have_readable_reasons():
 
     assert _refusal_reason(TimeoutError()) == "no answer from the server in time"
     assert _refusal_reason(ConnectionError("Connection is closed")) == "connection lost while subscribing"
+
+
+async def test_plc_without_transfer_subscriptions_gets_its_items_back():
+    """CODESYS answers TransferSubscriptions with BadServiceUnsupported after a drop."""
+    from asyncua import ua
+    from asyncua.common import utils as server_utils
+
+    async with _server() as srv:
+        await srv.set_limit("MaxMonitoredItemsPerCall", 3)
+        srv.limit_monitored_items(per_call=3)
+        service = srv.server.iserver.subscription_service
+
+        async def unsupported(*args, **kwargs):
+            raise server_utils.ServiceError(ua.StatusCodes.BadServiceUnsupported)
+
+        service.transfer_subscriptions = unsupported
+        driver, rec = await _connect(srv)
+        try:
+            await _wait_for(lambda: _good(rec, srv))
+            old_id = driver._subs[0].subscription_id
+            srv.server.bserver.clients[0].transport.close()
+            # asyncua re-creates the subscription; the driver adds the items in threes
+            await _wait_for(lambda: driver.connected and driver._subs[0].subscription_id != old_id, 15)
+            await _wait_for(lambda: driver.subscription_status["subscribed"] == 8, 10)
+            await _wait_for(lambda: sum(srv.monitored_item_counts()) == 8, 10)
+            await srv.write("t5", 55.0)
+            await _wait_for(lambda: rec.latest.get(srv.address("t5")) == (55.0, "good"), 5)
+        finally:
+            await driver.disconnect()

@@ -33,6 +33,10 @@ _MAX_CONCURRENT_READS = 20
 # MaxNodesPerRead, and it is halved whenever the server refuses a batch as too large.
 _READ_BATCH_SIZE = 100
 
+# OPC UA node classes used when browsing
+_NODE_CLASS_OBJECT = 1
+_NODE_CLASS_VARIABLE = 2
+
 # Seconds between repeated "falling back to one-tag-at-a-time reads" warnings
 _FALLBACK_WARNING_INTERVAL = 60.0
 
@@ -1358,11 +1362,34 @@ class OpcuaDriver(ProtocolDriver):
     # ── Full tree browse (original behavior, now parallelized) ──
 
     async def browse(self) -> list[dict]:
+        """Every variable in the tree below Objects, up to 10 levels deep.
+
+        Walks the tree one level at a time with batched Browse and Read requests, so
+        a large PLC gets a few dozen requests instead of thousands at once (a CODESYS
+        PLC dropped the connection while answering a request per node)."""
         if not self._client:
             return []
         tags: list[dict] = []
-        root = self._client.get_objects_node()
-        await self._browse_recursive(root, tags, depth=0, max_depth=10)
+        frontier = [self._client.get_objects_node().nodeid]
+        seen: set[str] = set()
+        for _depth in range(10):
+            if not frontier:
+                break
+            children = await self._browse_children(frontier)
+            variables = []
+            next_frontier = []
+            for refs in children:
+                for ref in refs:
+                    key = ref.NodeId.to_string()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if ref.NodeClass == _NODE_CLASS_VARIABLE:
+                        variables.append(ref)
+                    elif ref.NodeClass == _NODE_CLASS_OBJECT:
+                        next_frontier.append(ref.NodeId)
+            tags.extend(await self._variable_infos(variables))
+            frontier = next_frontier
         # Add relative_address for tags with a detected prefix
         if self._address_prefix:
             for tag in tags:
@@ -1371,72 +1398,91 @@ class OpcuaDriver(ProtocolDriver):
                     tag["relative_address"] = node_id[len(self._address_prefix):]
         return tags
 
-    async def _browse_recursive(self, node, tags: list, depth: int, max_depth: int):
-        if depth >= max_depth:
-            return
-        try:
-            children = await node.get_children()
-            # Read node classes in parallel batches
-            child_classes = await self._read_node_classes_parallel(children)
+    async def _browse_children(self, parent_ids: list) -> list[list]:
+        """Child objects and variables of each parent (ReferenceDescriptions, which
+        carry the display name and node class), browsing up to one read batch of
+        parents per request."""
+        from asyncua import ua
 
-            # Separate variables and objects
-            variables = []
-            objects = []
-            for child, cls_value in zip(children, child_classes):
-                if cls_value == 2:
-                    variables.append(child)
-                elif cls_value == 1:
-                    objects.append(child)
+        out: list[list] = []
+        size = max(1, self._read_batch_size)
+        for i in range(0, len(parent_ids), size):
+            chunk = parent_ids[i:i + size]
+            params = ua.BrowseParameters()
+            params.View = ua.ViewDescription()
+            params.RequestedMaxReferencesPerNode = 0
+            params.NodesToBrowse = []
+            for nid in chunk:
+                desc = ua.BrowseDescription()
+                desc.NodeId = nid
+                desc.BrowseDirection = ua.BrowseDirection.Forward
+                desc.ReferenceTypeId = ua.NodeId(ua.ObjectIds.HierarchicalReferences)
+                desc.IncludeSubtypes = True
+                desc.NodeClassMask = _NODE_CLASS_OBJECT | _NODE_CLASS_VARIABLE
+                desc.ResultMask = ua.BrowseResultMask.All
+                params.NodesToBrowse.append(desc)
+            try:
+                results = await self._client.uaclient.browse(params)
+            except Exception as e:
+                logger.debug(f"OPC UA driver {self.name}: browse failed ({e})")
+                out.extend([] for _ in chunk)
+                continue
+            for result in results:
+                refs = list(result.References or [])
+                cont = result.ContinuationPoint
+                while cont:
+                    nxt = ua.BrowseNextParameters()
+                    nxt.ContinuationPoints = [cont]
+                    try:
+                        more = (await self._client.uaclient.browse_next(nxt))[0]
+                    except Exception:
+                        break
+                    refs.extend(more.References or [])
+                    cont = more.ContinuationPoint
+                out.append(refs if result.StatusCode.is_good() else [])
+        return out
 
-            # Read variable attributes in parallel
-            if variables:
-                var_infos = await self._read_variable_attrs_parallel(variables)
-                tags.extend(var_infos)
+    async def _variable_infos(self, refs: list) -> list[dict]:
+        """node_id, name and data type name for browsed variables, reading the data
+        types in batches and resolving each distinct type once."""
+        from asyncua import ua
+        from asyncua.common import ua_utils
 
-            # Recurse into objects in parallel
-            if objects:
-                child_tags: list[list[dict]] = [[] for _ in objects]
-                tasks = [
-                    self._browse_recursive(obj, child_tags[i], depth + 1, max_depth)
-                    for i, obj in enumerate(objects)
-                ]
-                await asyncio.gather(*tasks)
-                for ct in child_tags:
-                    tags.extend(ct)
-        except Exception:
-            pass
-
-    async def _read_node_classes_parallel(self, nodes: list) -> list[int]:
-        """Read node classes for a list of nodes with concurrency limiting."""
-        async def read_class(node):
-            async with self._read_semaphore:
-                try:
-                    cls = await node.read_node_class()
-                    return cls.value
-                except Exception:
-                    return -1
-
-        return await asyncio.gather(*[read_class(n) for n in nodes])
-
-    async def _read_variable_attrs_parallel(self, variables: list) -> list[dict]:
-        """Read display_name and data_type for variable nodes in parallel."""
-        async def read_attrs(node):
-            async with self._read_semaphore:
-                try:
-                    display_name, data_type = await asyncio.gather(
-                        node.read_display_name(),
-                        node.read_data_type_as_variant_type(),
-                    )
-                    return {
-                        "node_id": node.nodeid.to_string(),
-                        "name": display_name.Text,
-                        "data_type": _variant_type_name(data_type),
-                    }
-                except Exception:
-                    return None
-
-        results = await asyncio.gather(*[read_attrs(v) for v in variables])
-        return [r for r in results if r is not None]
+        if not refs:
+            return []
+        type_ids: list = []
+        size = max(1, self._read_batch_size)
+        for i in range(0, len(refs), size):
+            chunk = [ref.NodeId for ref in refs[i:i + size]]
+            try:
+                values = await self._client.uaclient.read_attributes(chunk, ua.AttributeIds.DataType)
+                type_ids.extend(v.Value.Value if v.Value is not None else None for v in values)
+            except Exception as e:
+                logger.debug(f"OPC UA driver {self.name}: reading data types failed ({e})")
+                type_ids.extend([None] * len(chunk))
+        names: dict[str, str] = {}
+        infos = []
+        for ref, type_id in zip(refs, type_ids):
+            if type_id is None:
+                continue
+            key = type_id.to_string()
+            if key not in names:
+                builtin = (type_id.NamespaceIndex == 0 and isinstance(type_id.Identifier, int)
+                           and type_id.Identifier in ua.VariantType._value2member_map_)
+                if builtin:
+                    names[key] = _variant_type_name(ua.VariantType(type_id.Identifier))
+                else:
+                    try:
+                        vt = await ua_utils.data_type_to_variant_type(self._client.get_node(type_id))
+                        names[key] = _variant_type_name(vt)
+                    except Exception:
+                        names[key] = "Unknown"
+            infos.append({
+                "node_id": ref.NodeId.to_string(),
+                "name": ref.DisplayName.Text if ref.DisplayName else ref.BrowseName.Name,
+                "data_type": names[key],
+            })
+        return infos
 
     # ── Lazy browse (one level at a time, cached) ──
 
@@ -1463,62 +1509,35 @@ class OpcuaDriver(ProtocolDriver):
                 return result
 
         if parent_node_id:
-            node = self._client.get_node(parent_node_id)
+            parent = self._client.get_node(parent_node_id).nodeid
         else:
-            node = self._client.get_objects_node()
+            parent = self._client.get_objects_node().nodeid
 
-        try:
-            children = await node.get_children()
-        except Exception:
-            return []
-
-        # Read all node classes in parallel
-        child_classes = await self._read_node_classes_parallel(children)
-
-        variables = []
-        objects = []
-        for child, cls_value in zip(children, child_classes):
-            if cls_value == 2:
-                variables.append(child)
-            elif cls_value == 1:
-                objects.append(child)
+        # One Browse for the level, one batched Read for the variables' data types and
+        # one batched Browse to see which folders have children: a handful of
+        # requests however many nodes the level holds.
+        refs = (await self._browse_children([parent]))[0]
+        variables = [r for r in refs if r.NodeClass == _NODE_CLASS_VARIABLE]
+        objects = [r for r in refs if r.NodeClass == _NODE_CLASS_OBJECT]
 
         result: list[dict] = []
+        for info in await self._variable_infos(variables):
+            info["node_class"] = "variable"
+            if self._address_prefix:
+                nid = info.get("node_id", "")
+                if nid.startswith(self._address_prefix):
+                    info["relative_address"] = nid[len(self._address_prefix):]
+            result.append(info)
 
-        # Read variable attributes in parallel
-        if variables:
-            var_infos = await self._read_variable_attrs_parallel(variables)
-            for info in var_infos:
-                info["node_class"] = "variable"
-                if self._address_prefix:
-                    nid = info.get("node_id", "")
-                    if nid.startswith(self._address_prefix):
-                        info["relative_address"] = nid[len(self._address_prefix):]
-                result.append(info)
-
-        # Read object display names in parallel
         if objects:
-            async def read_object_info(obj_node):
-                async with self._read_semaphore:
-                    try:
-                        display_name = await obj_node.read_display_name()
-                        # Check if it has children (for UI expand indicator)
-                        try:
-                            obj_children = await obj_node.get_children()
-                            has_children = len(obj_children) > 0
-                        except Exception:
-                            has_children = False
-                        return {
-                            "node_id": obj_node.nodeid.to_string(),
-                            "name": display_name.Text,
-                            "node_class": "object",
-                            "has_children": has_children,
-                        }
-                    except Exception:
-                        return None
-
-            obj_results = await asyncio.gather(*[read_object_info(o) for o in objects])
-            result.extend([r for r in obj_results if r is not None])
+            grandchildren = await self._browse_children([o.NodeId for o in objects])
+            for obj, below in zip(objects, grandchildren):
+                result.append({
+                    "node_id": obj.NodeId.to_string(),
+                    "name": obj.DisplayName.Text if obj.DisplayName else obj.BrowseName.Name,
+                    "node_class": "object",
+                    "has_children": len(below) > 0,
+                })
 
         # Sort: objects first (folders), then variables (leaves), alphabetical
         result.sort(key=lambda x: (0 if x.get("node_class") == "object" else 1, x.get("name", "").lower()))
