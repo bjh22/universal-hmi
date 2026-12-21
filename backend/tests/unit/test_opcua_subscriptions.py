@@ -305,14 +305,14 @@ class TestDeadSubscription:
         driver, rec = await _connected(opcua_server, {speed: _opts()})
         try:
             await _wait_for(lambda: rec.latest(speed))
-            assert driver._dead_after() == pytest.approx(2.0)  # 100 ms x 10 x 2
+            assert driver._dead_after() == pytest.approx(6.0)  # 100 ms x 30 x 2
             # Pretend nothing has come for a long time
             sub = driver._subs[0]
             driver._last_publish[id(sub)] = time.monotonic() - 60
             await _wait_for(lambda: rec.latest(speed) == (None, "bad"), 2)
             assert id(sub) in driver._dead
-            # The next keep-alive (every second) brings the value back, unchanged
-            await _wait_for(lambda: rec.latest(speed) == (1.5, "good"), 3)
+            # The next keep-alive (every 3 s) brings the value back, unchanged
+            await _wait_for(lambda: rec.latest(speed) == (1.5, "good"), 5)
             assert id(sub) not in driver._dead
         finally:
             await driver.disconnect()

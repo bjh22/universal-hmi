@@ -67,7 +67,10 @@ _SAMPLING_INTERVAL_MS = 100
 _QUEUE_SIZE = 1
 _ALARM_QUEUE_SIZE = 10
 # The server sends a keep-alive after this many empty publishing intervals
-_KEEPALIVE_COUNT = 10
+# Keep-alive every 30 publishing intervals (3 s at 100 ms) when nothing changes. Ten
+# (1 s) let a PLC busy with other requests miss a keep-alive, and asyncua then
+# re-created the subscription in the middle of adding items (December 21, 2026).
+_KEEPALIVE_COUNT = 30
 _LIFETIME_COUNT = 10000
 _MAX_NOTIFICATIONS_PER_PUBLISH = 10000
 
@@ -232,6 +235,7 @@ _REFUSAL_TEXT = {
     "BadUserAccessDenied": "access denied for this user",
     "BadTooManyMonitoredItems": "server monitored-item limit",
     "BadTooManySubscriptions": "server subscription limit",
+    "BadSubscriptionIdInvalid": "subscription replaced while adding",
 }
 
 
@@ -252,7 +256,8 @@ def _refusal_reason(result: Any) -> str:
 # Refusals that are not the server's answer: tried again after _RETRY_TRANSIENT_S
 _NO_ANSWER = "no answer from the server in time"
 _CONNECTION_LOST = "connection lost while subscribing"
-_TRANSIENT_REFUSALS = (_NO_ANSWER, _CONNECTION_LOST)
+_SUB_REPLACED = "subscription replaced while adding (BadSubscriptionIdInvalid)"
+_TRANSIENT_REFUSALS = (_NO_ANSWER, _CONNECTION_LOST, _SUB_REPLACED)
 _RETRY_TRANSIENT_S = 10.0
 
 _SUBSCRIPTION_CLASS: Any = None
@@ -273,10 +278,26 @@ def _subscription_class() -> Any:
         class _DriverSubscription(Subscription):
             driver: Any = None
 
+            def is_stale(self, margin: float) -> bool:
+                # While the driver is adding items, a busy PLC may publish late:
+                # re-creating the subscription then would pull it out from under
+                # the calls in progress.
+                if self.driver is not None and self.driver._sync_lock.locked():
+                    return False
+                return super().is_stale(margin)
+
             async def recreate(self) -> None:
-                self._monitored_items.clear()
+                lock = self.driver._sync_lock if self.driver is not None else None
                 try:
-                    await super().recreate()
+                    if lock is None:
+                        self._monitored_items.clear()
+                        await super().recreate()
+                    else:
+                        # Wait for any add in progress, so its calls don't go to
+                        # a subscription that is being replaced
+                        async with lock:
+                            self._monitored_items.clear()
+                            await super().recreate()
                 finally:
                     if self.driver is not None:
                         self.driver._sync_event.set()
@@ -813,9 +834,18 @@ class OpcuaDriver(ProtocolDriver):
                                  f"its tags show bad until it accepts them")
                     self._emit_values([(a, None, "bad") for a in self._addresses])
                     return
+            if any(sub.subscription_id is None for sub in self._subs):
+                return  # being re-created; runs again when that is done
             self.subscription_error = None
             await self._sync_items()
             self._log_refused()
+            # A busy PLC may not have published while items were added: start the
+            # quiet-subscription checks over rather than count that time
+            now = time.monotonic()
+            for sub in self._subs:
+                self._last_publish[id(sub)] = now
+                if sub.last_publish_at is not None:
+                    sub.last_publish_at = now
 
     async def _create_subscription(self) -> Any:
         """Make a subscription and return it; raises if the server refuses.
@@ -1264,8 +1294,8 @@ class OpcuaDriver(ProtocolDriver):
         try:
             while True:
                 await asyncio.sleep(_HEALTH_CHECK_INTERVAL_S)
-                if not self.connected:
-                    continue
+                if not self.connected or self._sync_lock.locked():
+                    continue  # adding items: a busy PLC may publish late
                 now = time.monotonic()
                 for sub in list(self._subs):
                     key = id(sub)

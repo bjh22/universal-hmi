@@ -322,3 +322,65 @@ async def test_plc_without_transfer_subscriptions_gets_its_items_back():
             await _wait_for(lambda: rec.latest.get(srv.address("t5")) == (55.0, "good"), 5)
         finally:
             await driver.disconnect()
+
+
+class TestRecreateWhileAdding:
+    """On Ben's PLC asyncua found the subscription quiet while items were still being
+    added, re-created it, and the remaining calls went to a subscription id that was
+    gone or None (December 21, 2026)."""
+
+    async def test_not_stale_while_items_are_added(self):
+        async with _server() as srv:
+            driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: _good(rec, srv))
+                sub = driver._subs[0]
+                sub.last_publish_at = time.monotonic() - 60
+                async with driver._sync_lock:
+                    assert sub.is_stale(1.5) is False
+                assert sub.is_stale(1.5) is True
+            finally:
+                await driver.disconnect()
+
+    async def test_recreate_waits_for_the_add_and_brings_every_item_back(self):
+        async with _server() as srv:
+            await srv.set_limit("MaxMonitoredItemsPerCall", 3)
+            srv.limit_monitored_items(per_call=3)
+            driver, rec = await _connect(srv)
+            try:
+                await _wait_for(lambda: _good(rec, srv))
+                sub = driver._subs[0]
+                old_id = sub.subscription_id
+                await driver._sync_lock.acquire()
+                task = asyncio.create_task(sub.recreate())
+                await asyncio.sleep(0.3)
+                assert not task.done() and sub.subscription_id == old_id
+                driver._sync_lock.release()
+                await asyncio.wait_for(task, 5)
+                assert sub.subscription_id not in (None, old_id)
+                await _wait_for(lambda: driver.subscription_status["subscribed"] == 8, 10)
+                await _wait_for(lambda: sum(srv.monitored_item_counts()) == 8, 10)
+                await srv.write("t2", 22.0)
+                await _wait_for(lambda: rec.latest.get(srv.address("t2")) == (22.0, "good"), 5)
+            finally:
+                await driver.disconnect()
+
+    def test_replaced_subscription_counts_as_a_passing_refusal(self):
+        from asyncua import ua
+        from app.drivers.opcua_driver import _TRANSIENT_REFUSALS, _refusal_reason
+
+        reason = _refusal_reason(ua.StatusCode(ua.StatusCodes.BadSubscriptionIdInvalid))
+        assert reason in _TRANSIENT_REFUSALS
+
+
+async def test_array_member_addresses_subscribe():
+    """Ben's refused list showed array members such as hourlyOEE[15].runningTimeInHours;
+    their node ids encode fine, and they subscribe like any other tag."""
+    names = ["hourlyOEE[15].runningTimeInHours", "hourlyOEE[0].idleTimeInHours"]
+    async with local_opcua_server({n: 1.5 for n in names}) as srv:
+        driver, rec = await _connect(srv, names=names)
+        try:
+            await _wait_for(lambda: _good(rec, srv, names))
+            assert driver.subscription_status["refused"] == 0
+        finally:
+            await driver.disconnect()
