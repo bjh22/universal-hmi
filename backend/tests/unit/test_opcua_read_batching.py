@@ -1,4 +1,5 @@
-"""OPC UA polling reads stay fast and survive bad addresses (issue #208)."""
+"""OPC UA direct reads (job guards, Capture from Machine) stay fast and survive
+bad addresses (issue #208). Live values come from subscriptions, not reads."""
 
 import logging
 import socket
@@ -45,8 +46,8 @@ async def test_bad_address_is_skipped_and_others_still_read(caplog):
     addrs = [f"{PREFIX}a", "not a node id", f"{PREFIX}b"]
 
     with caplog.at_level(logging.WARNING, logger="app.drivers.opcua_driver"):
-        result = await driver.read_tags(addrs)
-        await driver.read_tags(addrs)
+        result = await driver.read_tags_direct(addrs)
+        await driver.read_tags_direct(addrs)
 
     assert result == {
         f"{PREFIX}a": f"value of {PREFIX}a",
@@ -55,7 +56,6 @@ async def test_bad_address_is_skipped_and_others_still_read(caplog):
     }
     # Warned once, not on every poll
     assert sum("not a node id" in r.getMessage() for r in caplog.records) == 1
-    assert driver._consecutive_failures == 0
 
 
 async def test_batch_is_halved_when_server_refuses_it():
@@ -71,14 +71,14 @@ async def test_batch_is_halved_when_server_refuses_it():
     driver._client = _mock_client(capped)
     addrs = [f"{PREFIX}t{i}" for i in range(100)]
 
-    result = await driver.read_tags(addrs)
+    result = await driver.read_tags_direct(addrs)
     assert result == {a: f"value of {a}" for a in addrs}
     assert driver._read_batch_size == 25
     assert sizes == [100, 50, 25, 25, 25, 25]
 
     # The next poll uses the smaller size straight away
     sizes.clear()
-    await driver.read_tags(addrs)
+    await driver.read_tags_direct(addrs)
     assert sizes == [25, 25, 25, 25]
 
 
@@ -91,8 +91,8 @@ async def test_fallback_to_single_reads_warns_once_a_minute(caplog):
     addrs = [f"{PREFIX}a", f"{PREFIX}b"]
 
     with caplog.at_level(logging.WARNING, logger="app.drivers.opcua_driver"):
-        first = await driver.read_tags(addrs)
-        second = await driver.read_tags(addrs)
+        first = await driver.read_tags_direct(addrs)
+        second = await driver.read_tags_direct(addrs)
 
     assert first == second == {a: f"value of {a}" for a in addrs}
     warnings = [r for r in caplog.records if "one at a time" in r.getMessage()]
@@ -100,42 +100,23 @@ async def test_fallback_to_single_reads_warns_once_a_minute(caplog):
     assert driver._fallbacks_since_warning == 1
 
 
-async def test_dead_session_still_marks_connection_lost():
-    def broken(nodes):
-        raise ConnectionError("gone")
-
-    client = _mock_client(broken)
-    driver = _driver(max_consecutive_failures=2)
+async def test_read_tags_answers_from_the_subscription_without_reading():
+    driver = _driver()
+    client = _mock_client(_values)
     driver._client = client
-    driver.connected = True
-    # Single reads fail too
-    original = client.get_node.side_effect
+    driver._latest = {f"{PREFIX}a": (1.5, "good"), f"{PREFIX}b": (2.0, "bad")}
 
-    def failing_node(address):
-        node = original(address)
-        node.read_value = AsyncMock(side_effect=ConnectionError("gone"))
-        return node
+    result = await driver.read_tags([f"{PREFIX}a", f"{PREFIX}b", f"{PREFIX}c"])
 
-    client.get_node.side_effect = failing_node
-
-    await driver.read_tags([f"{PREFIX}a"])
-    assert driver.connected is True
-    await driver.read_tags([f"{PREFIX}a"])
-    assert driver.connected is False
+    assert result == {f"{PREFIX}a": 1.5, f"{PREFIX}b": None, f"{PREFIX}c": None}
+    client.read_values.assert_not_called()
 
 
 @pytest.mark.parametrize("server_limit, expected", [(40, 40), (0, 100), (500, 100), (None, 100)])
 async def test_batch_size_follows_server_max_nodes_per_read(server_limit, expected):
     driver = _driver(read_batch_size=100)
-    limit_node = MagicMock()
-    if server_limit is None:
-        limit_node.read_value = AsyncMock(side_effect=ua.UaStatusCodeError(ua.StatusCodes.BadNodeIdUnknown))
-    else:
-        limit_node.read_value = AsyncMock(return_value=server_limit)
-    driver._client = MagicMock()
-    driver._client.get_node.return_value = limit_node
-
-    await driver._apply_server_read_limit()
+    driver.server_limits = {"MaxNodesPerRead": server_limit}
+    driver._apply_server_read_limit()
     assert driver._read_batch_size == expected
 
 
@@ -174,14 +155,14 @@ async def test_real_server_limit_and_refusal():
         try:
             assert driver._read_batch_size == 30
             sizes.clear()
-            result = await driver.read_tags(addrs)
+            result = await driver.read_tags_direct(addrs)
             assert result == {a: float(i) for i, a in enumerate(addrs)}
             assert sizes == [30, 30, 10]
 
             # A server that refuses without advertising its limit is handled too
             driver._read_batch_size = 100
             sizes.clear()
-            result = await driver.read_tags(addrs)
+            result = await driver.read_tags_direct(addrs)
             assert all(v is not None for v in result.values())
             assert sizes[:2] == [70, 35]
             assert driver._read_batch_size == 17

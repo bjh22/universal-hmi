@@ -29,6 +29,8 @@ class DataSourceOut(BaseModel):
     enabled: bool
     connected: bool
     config: dict = {}
+    # OPC UA only: subscribed and refused tag counts, intervals and server limits.
+    subscription: dict | None = None
 
     @field_validator("config", mode="before")
     @classmethod
@@ -55,6 +57,7 @@ async def list_datasources(
         driver = driver_manager.get_driver(ds.id)
         if driver:
             ds.connected = driver.connected
+            ds.subscription = getattr(driver, "subscription_status", None)
     return sources
 
 
@@ -102,6 +105,7 @@ async def delete_datasource(
     ds = await session.get(DataSource, ds_id)
     if not ds:
         raise HTTPException(status_code=404, detail="Data source not found")
+    await driver_manager.disconnect_source(ds_id)
     await session.delete(ds)
 
 

@@ -38,7 +38,7 @@ These come from the **Demo** project (File > New Project... > Demo), a packaging
 
 ## Features
 
-- **Real-time value display** — tag values update in the browser every 500 ms via WebSocket (similar to how a traditional HMI polls a PLC, but push-based)
+- **Real-time value display** — OPC-UA tags use subscriptions, so the PLC sends only changed values and they reach the browser over WebSocket in about 150 ms (Modbus and EtherNet/IP are still polled)
 - **Drag-and-drop screen designer** — build screens visually with a widget palette, property panel, undo/redo, copy/paste, z-order, and grid snapping (like a Rockwell FTView or CODESYS screen editor, but in the browser)
 - **Two layout modes** — pixel-perfect absolute positioning (the default for new screens, for dedicated panel PCs with fixed resolution) and a responsive grid (adapts to screen size)
 - **Widget library** — status indicators, light indicators, gauges, counters, text values, toggles, buttons, parameter inputs, dropdown selects, control groups, text labels, containers, screen templates, OEE display, alarm summary, auto-fill tag lists, trend charts, QR codes, ZPL label previews, and Cognex and Zebra device panels
@@ -231,7 +231,8 @@ The backend is configured via environment variables (prefixed with `HMI_`) or a 
 | `HMI_SECRET_KEY` | `change-me-in-production` | Security key for login tokens — change this on production systems |
 | `HMI_ACCESS_TOKEN_EXPIRE_MINUTES` | `480` | How long a login session lasts before requiring re-login (480 = 8 hours) |
 | `HMI_AUTO_LOGOUT_MINUTES` | `30` | Minutes of inactivity before the browser auto-logs out the user |
-| `HMI_WS_UPDATE_INTERVAL_MS` | `500` | How often live tag values are pushed to browsers (500 = twice per second) |
+| `HMI_WS_UPDATE_INTERVAL_MS` | `500` | How often simulated tags change and Modbus/EtherNet/IP data sources are read (500 = twice per second). OPC-UA values arrive by subscription instead |
+| `HMI_WS_SEND_WINDOW_MS` | `50` | After a value changes, how long the server collects more changes before sending them to the browsers in one message. Raise to 100 on a slow touch panel |
 | `HMI_HOST` | `0.0.0.0` | Network address to listen on (`0.0.0.0` = accept connections from any network interface) |
 | `HMI_PORT` | `8080` | TCP port the server listens on |
 | `HMI_DEBUG` | `false` | Enable verbose logging and auto-reload on code changes (development only) |

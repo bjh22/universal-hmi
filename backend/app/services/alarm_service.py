@@ -2,8 +2,10 @@
 Alarm Service: Evaluates alarm conditions, manages alarm state transitions,
 and records alarm history.
 
-Runs an evaluation loop every second that checks tag values against alarm
-conditions and manages a state machine for each alarm. Industrial alarms follow
+Checks alarm conditions the moment an alarm tag's value changes (the tag engine
+tells it about every change, in order), commits the resulting state changes in
+short batches, and runs a full sweep every 10 s as a safety net. It manages a
+state machine for each alarm. Industrial alarms follow
 a strict state machine to ensure operators must EXPLICITLY acknowledge problems,
 even if the problem clears on its own. This prevents issues from being silently
 ignored.
@@ -37,6 +39,15 @@ from app.utils import iso_z
 
 logger = logging.getLogger(__name__)
 
+# After the first alarm-tag change arrives, wait this long (s) to collect more
+# before committing them in one transaction (SQLite is slow with many small writes)
+_BATCH_WINDOW_S = 0.1
+
+# Full check of every alarm tag, to catch anything a change notice missed
+_SWEEP_INTERVAL_S = 10.0
+
+_ACTIVE_STATES = (AlarmState.ACTIVE_UNACKED, AlarmState.ACTIVE_ACKED)
+
 
 class AlarmService:
     def __init__(self, tag_engine: TagEngine, session_factory: async_sessionmaker):
@@ -52,6 +63,11 @@ class AlarmService:
         # This avoids redundant work when most tags are stable most of the time.
         self._last_eval_values: dict[int, object] = {}  # tag_id -> last evaluated value
         self._help_cache: dict[int, dict] = {}  # tag_id -> {help_image, help_text, help_enabled}
+        # tag name -> alarm config, for the change listener
+        self._config_by_name: dict[str, dict] = {}
+        # Alarm-tag values reported by the tag engine since the last batch, in order
+        self._pending_changes: list[tuple[dict, object]] = []
+        self._wake: asyncio.Event | None = None
 
     @property
     def active_alarms(self) -> list[Alarm]:
@@ -122,6 +138,7 @@ class AlarmService:
         # Swap all state atomically (no await between clear and populate,
         # so the eval loop can't see an empty _active_alarms mid-reload).
         self._alarm_configs = new_configs
+        self._config_by_name = {c["tag_name"]: c for c in new_configs}
         self._tag_lookup = new_tag_lookup
         self._active_alarms = new_active_alarms
         self._help_cache = new_help_cache
@@ -239,10 +256,13 @@ class AlarmService:
         if self._running:
             return
         self._running = True
+        self._wake = asyncio.Event()
+        self._tag_engine.add_change_listener(self._on_tag_change)
         self._eval_task = asyncio.create_task(self._evaluate_loop())
 
     async def stop(self):
         self._running = False
+        self._tag_engine.remove_change_listener(self._on_tag_change)
         if self._eval_task:
             self._eval_task.cancel()
             try:
@@ -280,51 +300,95 @@ class AlarmService:
     # Evaluation loop
     # ------------------------------------------------------------------
 
+    def _on_tag_change(self, tag_name: str, value, quality: str) -> None:
+        """Tag engine change listener: queue values of alarm-enabled tags only."""
+        config = self._config_by_name.get(tag_name)
+        if config is None:
+            return
+        self._pending_changes.append((config, value))
+        if self._wake is not None:
+            self._wake.set()
+
     async def _evaluate_loop(self):
-        """Checks all alarm-enabled tags once per second. Instead of committing each
-        alarm state change individually, all changes are collected into batches
-        (new alarms, retriggers, clears) and committed in a single database
-        transaction. This is much more efficient for SQLite, which is slow with
-        many small writes.
+        """Check alarms as their tags change, plus a full sweep every 10 s.
+
+        A change wakes the loop, which waits _BATCH_WINDOW_S to collect the changes
+        that follow, then evaluates every collected value in the order it arrived
+        (so a value that goes into alarm and back out still raises the alarm) and
+        commits the resulting state changes in one transaction.
         """
+        loop = asyncio.get_running_loop()
+        next_sweep = loop.time()
         while self._running:
             try:
-                # Collect all state changes, then commit in a single batch
-                new_alarms: list[tuple[dict, object]] = []
-                retriggers: list[Alarm] = []
-                clears: list[tuple[int, object]] = []
-
-                for config in self._alarm_configs:
-                    tag_name = config["tag_name"]
-                    tag_id = config["tag_id"]
-                    tv = self._tag_engine.get_value(tag_name)
-                    if tv is None:
-                        continue
-
-                    # Skip evaluation if value hasn't changed since last check
-                    last_val = self._last_eval_values.get(tag_id)
-                    if last_val is not None and last_val == tv.value and tag_id not in self._active_alarms:
-                        continue
-                    self._last_eval_values[tag_id] = tv.value
-
-                    is_alarm = self._check_condition(config, tv.value)
-                    current = self._active_alarms.get(tag_id)
-
-                    if is_alarm and current is None:
-                        new_alarms.append((config, tv.value))
-                    elif is_alarm and current and current.state == AlarmState.INACTIVE_UNACKED:
-                        retriggers.append(current)
-                    elif not is_alarm and current and current.state in (
-                        AlarmState.ACTIVE_UNACKED, AlarmState.ACTIVE_ACKED
-                    ):
-                        clears.append((tag_id, tv.value))
-
-                if new_alarms or retriggers or clears:
-                    await self._apply_batch(new_alarms, retriggers, clears)
-
+                timeout = max(0.0, next_sweep - loop.time())
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout)
+                except TimeoutError:
+                    pass
+                if self._wake.is_set():
+                    await asyncio.sleep(_BATCH_WINDOW_S)
+                    self._wake.clear()
+                    events, self._pending_changes = self._pending_changes, []
+                    await self._process(events)
+                if loop.time() >= next_sweep:
+                    await self._process(self._sweep_events())
+                    next_sweep = loop.time() + _SWEEP_INTERVAL_S
+            except asyncio.CancelledError:
+                raise
             except Exception:
                 logger.exception("Error in alarm evaluation loop")
-            await asyncio.sleep(1.0)
+                await asyncio.sleep(1.0)
+
+    def _sweep_events(self) -> list[tuple[dict, object]]:
+        """The current value of every alarm tag, for the safety sweep."""
+        events = []
+        for config in self._alarm_configs:
+            tv = self._tag_engine.get_value(config["tag_name"])
+            if tv is not None:
+                events.append((config, tv.value))
+        return events
+
+    def _plan_changes(self, events: list[tuple[dict, object]]) -> list[tuple]:
+        """Turn values, in arrival order, into the alarm state changes they cause.
+
+        Each value is checked against the state the previous ones left behind, so a
+        raise and a clear of the same tag in one batch are both kept, in order.
+        Returns ("new", config, value), ("retrigger", tag_id) and
+        ("clear", tag_id, value) operations.
+        """
+        # tag_id -> state as it will be after the planned operations (None = no alarm)
+        states: dict[int, AlarmState | None] = {}
+        ops: list[tuple] = []
+        for config, value in events:
+            tag_id = config["tag_id"]
+            if tag_id in states:
+                state = states[tag_id]
+            else:
+                current = self._active_alarms.get(tag_id)
+                state = current.state if current else None
+            is_alarm = self._check_condition(config, value)
+            if is_alarm and state is None:
+                ops.append(("new", config, value))
+                states[tag_id] = AlarmState.ACTIVE_UNACKED
+            elif is_alarm and state == AlarmState.INACTIVE_UNACKED:
+                ops.append(("retrigger", tag_id))
+                states[tag_id] = AlarmState.ACTIVE_UNACKED
+            elif not is_alarm and state in _ACTIVE_STATES:
+                ops.append(("clear", tag_id, value))
+                states[tag_id] = (
+                    AlarmState.INACTIVE_UNACKED if state == AlarmState.ACTIVE_UNACKED else None
+                )
+            else:
+                states[tag_id] = state
+        return ops
+
+    async def _process(self, events: list[tuple[dict, object]]) -> None:
+        for config, value in events:
+            self._last_eval_values[config["tag_id"]] = value
+        ops = self._plan_changes(events)
+        if ops:
+            await self._apply_ops(ops)
 
     async def _apply_batch(
         self,
@@ -332,51 +396,60 @@ class AlarmService:
         retriggers: list[Alarm],
         clears: list[tuple[int, object]],
     ):
-        """Apply all alarm state changes in a single DB session."""
+        """Apply grouped alarm state changes (new, then retriggers, then clears)."""
+        ops: list[tuple] = [("new", config, value) for config, value in new_alarms]
+        ops += [("retrigger", alarm.tag_id) for alarm in retriggers]
+        ops += [("clear", tag_id, value) for tag_id, value in clears]
+        await self._apply_ops(ops)
+
+    async def _apply_ops(self, ops: list[tuple]):
+        """Apply alarm state changes, in order, in a single DB session."""
         now = datetime.now(timezone.utc)
         async with self._session_factory() as session:
-            # New alarms
-            for config, value in new_alarms:
-                alarm = Alarm(
-                    tag_id=config["tag_id"],
-                    message=config.get("message") or config.get("tag_description") or config.get("tag_display_name") or f"Alarm on {config['tag_name']}",
-                    severity=AlarmSeverity(config.get("severity", "warning")),
-                    state=AlarmState.ACTIVE_UNACKED,
-                    trigger_value=str(value),
-                )
-                session.add(alarm)
-                # Flush to get the ID for broadcasting
-                await session.flush()
-                await session.refresh(alarm)
-                self._active_alarms[config["tag_id"]] = alarm
-                self._broadcast_alarm(alarm, tag_name=config["tag_name"], tag_display_name=config.get("tag_display_name"))
-
-            # Retriggers
-            for alarm in retriggers:
-                db_alarm = await session.get(Alarm, alarm.id)
-                if db_alarm:
-                    db_alarm.state = AlarmState.ACTIVE_UNACKED
-                    db_alarm.cleared_at = None
-                alarm.state = AlarmState.ACTIVE_UNACKED
-                alarm.cleared_at = None
-
-            # Clears
-            for tag_id, value in clears:
-                alarm = self._active_alarms.get(tag_id)
-                if not alarm:
-                    continue
-                new_state = AlarmState.INACTIVE_UNACKED if alarm.state == AlarmState.ACTIVE_UNACKED else AlarmState.INACTIVE
-                db_alarm = await session.get(Alarm, alarm.id)
-                if db_alarm:
-                    db_alarm.state = new_state
-                    db_alarm.cleared_at = now
+            for op in ops:
+                if op[0] == "new":
+                    _, config, value = op
+                    alarm = Alarm(
+                        tag_id=config["tag_id"],
+                        message=config.get("message") or config.get("tag_description") or config.get("tag_display_name") or f"Alarm on {config['tag_name']}",
+                        severity=AlarmSeverity(config.get("severity", "warning")),
+                        state=AlarmState.ACTIVE_UNACKED,
+                        trigger_value=str(value),
+                    )
+                    session.add(alarm)
+                    # Flush to get the ID for broadcasting
+                    await session.flush()
+                    await session.refresh(alarm)
+                    self._active_alarms[config["tag_id"]] = alarm
+                    self._broadcast_alarm(alarm, tag_name=config["tag_name"], tag_display_name=config.get("tag_display_name"))
+                elif op[0] == "retrigger":
+                    alarm = self._active_alarms.get(op[1])
+                    if not alarm:
+                        continue
+                    db_alarm = await session.get(Alarm, alarm.id)
+                    if db_alarm:
+                        db_alarm.state = AlarmState.ACTIVE_UNACKED
+                        db_alarm.cleared_at = None
+                    alarm.state = AlarmState.ACTIVE_UNACKED
+                    alarm.cleared_at = None
+                    self._broadcast_alarm(alarm)
+                elif op[0] == "clear":
+                    _, tag_id, value = op
+                    alarm = self._active_alarms.get(tag_id)
+                    if not alarm:
+                        continue
+                    new_state = AlarmState.INACTIVE_UNACKED if alarm.state == AlarmState.ACTIVE_UNACKED else AlarmState.INACTIVE
+                    db_alarm = await session.get(Alarm, alarm.id)
+                    if db_alarm:
+                        db_alarm.state = new_state
+                        db_alarm.cleared_at = now
+                        if new_state == AlarmState.INACTIVE:
+                            self._record_history_obj(session, db_alarm, str(value))
+                    alarm.state = new_state
+                    alarm.cleared_at = now
                     if new_state == AlarmState.INACTIVE:
-                        self._record_history_obj(session, db_alarm, str(value))
-                alarm.state = new_state
-                alarm.cleared_at = now
-                if new_state == AlarmState.INACTIVE:
-                    self._active_alarms.pop(tag_id, None)
-                self._broadcast_alarm(alarm)
+                        self._active_alarms.pop(tag_id, None)
+                    self._broadcast_alarm(alarm)
 
             await session.commit()
             self._update_alarm_count_tags()

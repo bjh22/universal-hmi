@@ -21,8 +21,10 @@ import math
 import random
 import time
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -31,6 +33,9 @@ from app.models.tag import SimulationBehavior, Tag, TagAccessMode, TagDataType
 from app.utils import iso_z
 
 logger = logging.getLogger(__name__)
+
+# Seconds between the log lines that say how fast changes reach the browsers
+_SEND_STATS_INTERVAL_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -107,6 +112,20 @@ class TagValue:
 _SYSTEM_TAG_TYPES = {d["name"]: d["data_type"] for d in SYSTEM_TAG_DEFS}
 
 
+# Messages a browser connection may have waiting before it is treated as too slow.
+# At 20 tag_update messages a second (50 ms send window) this is 10 s of slack.
+_CLIENT_QUEUE_SIZE = 200
+
+# Put on a too-slow client's queue so its WebSocket closes; the browser then
+# reconnects and gets a fresh snapshot instead of silently missing updates.
+CLOSE_SLOW_CLIENT = {"type": "_close_slow_client"}
+
+_NUMERIC = (int, float)
+
+# A change listener gets (tag_name, value, quality) for every value change, in order
+ChangeListener = Callable[[str, Any, str], None]
+
+
 class TagEngine:
     _PERSIST_FLUSH_INTERVAL_S = 5  # Flush dirty persisted values every 5 seconds
 
@@ -140,6 +159,18 @@ class TagEngine:
         # drained into the next simulation/polling cycle broadcast, reducing the
         # number of WebSocket messages on constrained hardware.
         self._pending_broadcasts: dict[str, dict] = {}
+        # When the oldest change waiting for the next send arrived (monotonic), and
+        # counts for the periodic "how fast do changes reach the browsers" log line
+        self._pending_since: float | None = None
+        self._send_stats = {"since": time.monotonic(), "messages": 0, "values": 0,
+                            "longest_ms": 0.0}
+        # Wakes _send_loop when the first change of a send window arrives
+        self._send_event: asyncio.Event | None = None
+        self._send_task: asyncio.Task | None = None
+        # Told about every value change, in order (e.g. the alarm service)
+        self._change_listeners: list[ChangeListener] = []
+        # ds_id -> address -> tag names, built with _poll_tags
+        self._address_index: dict[int, dict[str, list[str]]] = {}
 
     @property
     def values(self) -> dict[str, TagValue]:
@@ -223,6 +254,62 @@ class TagEngine:
 
     def set_driver_manager(self, dm):
         self._driver_manager = dm
+        if dm is None:
+            return
+        add_listener = getattr(dm, "add_driver_listener", None)
+        if add_listener is not None:
+            add_listener(self.attach_driver)
+        for ds_id, driver in getattr(dm, "drivers", {}).items():
+            self.attach_driver(ds_id, driver)
+
+    def attach_driver(self, ds_id: int, driver) -> None:
+        """Connect a driver's push path to this engine: its value changes go through
+        ingest(), its connection changes mark tags bad at once, and it is told which
+        addresses the tags on its data source use."""
+        if not hasattr(driver, "set_change_callback"):
+            return  # not a DataSourceDriver (test fakes)
+        driver.set_change_callback(lambda updates: self.ingest(ds_id, updates))
+        driver.set_status_callback(lambda connected: self._on_driver_status(ds_id, connected))
+        driver.set_addresses(self._driver_addresses(ds_id))
+
+    def _driver_addresses(self, ds_id: int) -> dict[str, dict]:
+        """address -> {"deadband", "alarm"} for the tags on one data source.
+
+        When several tags share an address, the address gets the smallest deadband
+        (none if any of them has none) and counts as an alarm address if any is."""
+        self._build_poll_tags()
+        result: dict[str, dict] = {}
+        for address, names in self._address_index.get(ds_id, {}).items():
+            deadband: float | None = None
+            alarm = False
+            for i, name in enumerate(names):
+                tag = self._tags.get(name)
+                if tag is None:
+                    continue
+                alarm = alarm or bool(tag.alarm_enabled)
+                band = None
+                if tag.deadband and tag.data_type.value in ("int", "float"):
+                    band = float(tag.deadband)
+                if i == 0:
+                    deadband = band
+                elif deadband is not None:
+                    deadband = None if band is None else min(deadband, band)
+            result[address] = {"deadband": deadband if deadband and deadband > 0 else None,
+                               "alarm": alarm}
+        return result
+
+    def _tags_changed(self) -> None:
+        """Rebuild the per-data-source lists and give every driver its new addresses."""
+        self._poll_tags = None
+        if not self._driver_manager:
+            return
+        for ds_id, driver in getattr(self._driver_manager, "drivers", {}).items():
+            if not hasattr(driver, "set_addresses"):
+                continue  # not a DataSourceDriver (test fakes)
+            try:
+                driver.set_addresses(self._driver_addresses(ds_id))
+            except Exception:
+                logger.exception("Updating the address list of data source %s failed", ds_id)
 
     async def load_datasource_meta(self, session):
         """Cache datasource metadata (name, protocol) for WebSocket status broadcasts."""
@@ -340,17 +427,20 @@ class TagEngine:
                 engineering_units=tag.engineering_units,
                 display_format=tag.display_format,
             )
-        self._poll_tags = None  # invalidate cached poll list
+        self._tags_changed()
 
     def _build_poll_tags(self) -> dict[int, list[tuple[str, str]]]:
         """Build and cache the poll tag list grouped by data_source_id."""
         if self._poll_tags is not None:
             return self._poll_tags
         ds_tags: dict[int, list[tuple[str, str]]] = defaultdict(list)
+        index: dict[int, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
         for name, tag in self._tags.items():
             if tag.data_source_id and tag.address and not tag.simulation_enabled:
                 ds_tags[tag.data_source_id].append((name, tag.address))
+                index[tag.data_source_id][tag.address].append(name)
         self._poll_tags = dict(ds_tags)
+        self._address_index = {ds: dict(addrs) for ds, addrs in index.items()}
         return self._poll_tags
 
     def get_value(self, tag_name: str) -> TagValue | None:
@@ -358,6 +448,49 @@ class TagEngine:
         if tag_name.startswith("$"):
             return self._get_system_tag(tag_name)
         return self._values.get(tag_name)
+
+    async def read_now(self, tag_names: Iterable[str]) -> dict[str, TagValue]:
+        """Values for a button press that acts on them (job download guards, upload
+        from machine). Tags on a data source that can read directly (OPC UA's
+        read_tags_direct) are read from the device at this moment, in one batched read
+        per data source; other tags come from the live table. A tag that could not be
+        read comes back with value None and quality bad; unknown tags are left out.
+
+        Nothing is stored: the live table keeps following the subscription, and these
+        are one read per press, not polling."""
+        result: dict[str, TagValue] = {}
+        direct: dict[int, dict[str, list[str]]] = {}
+        for name in tag_names:
+            tv = self.get_value(name)
+            if tv is None:
+                continue
+            result[name] = tv
+            tag = self._tags.get(name)
+            if (not tag or not tag.data_source_id or not tag.address
+                    or tag.simulation_enabled or not self._driver_manager):
+                continue
+            driver = self._driver_manager.get_driver(tag.data_source_id)
+            if driver is not None and hasattr(driver, "read_tags_direct"):
+                direct.setdefault(tag.data_source_id, {}).setdefault(tag.address, []).append(name)
+        for ds_id, by_address in direct.items():
+            driver = self._driver_manager.get_driver(ds_id)
+            try:
+                if not driver.connected:
+                    raise ConnectionError("not connected")
+                values = await driver.read_tags_direct(list(by_address))
+            except Exception as e:
+                logger.warning("Reading %d tag(s) from data source %s failed: %s",
+                               len(by_address), ds_id, e)
+                values = {}
+            for address, names in by_address.items():
+                value = values.get(address)
+                for name in names:
+                    live = result[name]
+                    now = TagValue(live.tag_id, name, value, live.data_type, live.description,
+                                   live.display_name, live.engineering_units, live.display_format)
+                    now.quality = "good" if value is not None else "bad"
+                    result[name] = now
+        return result
 
     def get_all_values(self) -> dict[str, dict]:
         # Build cached snapshot of regular tags
@@ -392,9 +525,85 @@ class TagEngine:
         tv.value = value
         tv.timestamp = datetime.now(timezone.utc)
         tv.quality = "good"
-        self._invalidate_snapshot()
-        self._notify_change(tag_name, tv)
+        self._record_change(tag_name, tv)
         return True
+
+    # ── Live values from drivers ──
+
+    def ingest(self, ds_id: int, updates: Iterable[tuple[str, Any, str]]) -> None:
+        """The one way live device values enter the engine, polled or pushed.
+
+        Each update is (address, value, quality). For every tag on that data source
+        with that address: apply the tag's deadband (numeric values, same quality),
+        skip unchanged values, store value, quality and the HMI's own timestamp, and
+        queue the change for the next WebSocket send and the change listeners. A None
+        value with quality "bad" or "uncertain" only changes the tag's quality.
+        """
+        if self._poll_tags is None:
+            self._build_poll_tags()
+        index = self._address_index.get(ds_id)
+        if not index:
+            return
+        now = None
+        for address, value, quality in updates:
+            names = index.get(address)
+            if not names:
+                continue
+            for name in names:
+                tv = self._values.get(name)
+                if tv is None:
+                    continue
+                changed = False
+                if value is not None:
+                    if not self._within_deadband(name, tv, value, quality) and value != tv.value:
+                        tv.value = value
+                        changed = True
+                elif quality == "good":
+                    continue
+                if quality != tv.quality:
+                    tv.quality = quality
+                    changed = True
+                if changed:
+                    if now is None:
+                        now = datetime.now(timezone.utc)
+                    tv.timestamp = now
+                    self._record_change(name, tv)
+
+    def _within_deadband(self, name: str, tv: TagValue, value, quality: str) -> bool:
+        """True when a numeric change is smaller than the tag's deadband. A change of
+        quality always gets through, so a value that returns after a drop is stored."""
+        if quality != tv.quality:
+            return False
+        tag = self._tags.get(name)
+        if not tag or not tag.deadband:
+            return False
+        if (isinstance(value, bool) or isinstance(tv.value, bool)
+                or not isinstance(value, _NUMERIC) or not isinstance(tv.value, _NUMERIC)):
+            return False
+        return abs(value - tv.value) < tag.deadband
+
+    def _mark_source_quality(self, ds_id: int, quality: str) -> None:
+        """Set the quality of every tag on a data source (e.g. bad on disconnect)."""
+        self.ingest(ds_id, [(addr, None, quality) for addr in self._address_index.get(ds_id, {})])
+
+    def _on_driver_status(self, ds_id: int, connected: bool) -> None:
+        """A driver says its connection was lost or restored. Tags go bad at once on a
+        loss; on a restore they go good as the driver delivers values again."""
+        if self._poll_tags is None:
+            self._build_poll_tags()
+        if not connected:
+            self._mark_source_quality(ds_id, "bad")
+        self._check_datasource_status_changes()
+
+    # ── Change listeners ──
+
+    def add_change_listener(self, listener: ChangeListener) -> None:
+        if listener not in self._change_listeners:
+            self._change_listeners.append(listener)
+
+    def remove_change_listener(self, listener: ChangeListener) -> None:
+        if listener in self._change_listeners:
+            self._change_listeners.remove(listener)
 
     @staticmethod
     def _coerce_value(value, data_type: str):
@@ -477,22 +686,69 @@ class TagEngine:
         if not task.cancelled() and task.exception():
             logger.error("Background task failed: %s", task.exception())
 
-    def _notify_change(self, tag_name: str, tv: TagValue):
-        """Coalesce individual tag writes into the next broadcast cycle.
+    def _record_change(self, tag_name: str, tv: TagValue):
+        """Queue a changed tag for the next WebSocket send and tell the listeners.
 
-        Instead of sending a separate WebSocket message for every tag write,
-        changes are buffered and sent in a single message during the next
-        simulation/polling cycle. This dramatically reduces WS message count
-        on constrained hardware like Raspberry Pi.
+        Changes are not sent one message each: _send_loop collects everything that
+        changes within ws_send_window_ms of the first change and sends it as one
+        tag_update, which keeps browsers (and Raspberry Pi hosts) at no more than
+        20 messages a second at the default 50 ms.
         """
+        self._invalidate_snapshot()
+        if self._pending_since is None:
+            self._pending_since = time.monotonic()
         self._pending_broadcasts[tag_name] = tv.to_dict()
+        for listener in self._change_listeners:
+            try:
+                listener(tag_name, tv.value, tv.quality)
+            except Exception:
+                logger.exception("Tag change listener failed")
+        if self._send_event is not None:
+            self._send_event.set()
+
+    async def _send_loop(self):
+        """Send queued tag changes to every browser, one tag_update per send window.
+
+        Waits for the first change, then ws_send_window_ms more to collect the changes
+        that follow it, then sends them all in one message.
+        """
+        from app.core.config import settings
+        window = max(0, settings.ws_send_window_ms) / 1000.0
+        event = self._send_event
+        while self._running:
+            await event.wait()
+            if window:
+                await asyncio.sleep(window)
+            event.clear()
+            changed, self._pending_broadcasts = self._pending_broadcasts, {}
+            since, self._pending_since = self._pending_since, None
+            if changed:
+                self._broadcast({"type": "tag_update", "data": changed})
+                self._note_send(len(changed), since)
+
+    def _note_send(self, values: int, since: float | None) -> None:
+        """Count a tag_update, and every 30 s log how long changes waited for it, so a
+        slow screen can be traced to the PLC, this server or the browser."""
+        now = time.monotonic()
+        stats = self._send_stats
+        stats["messages"] += 1
+        stats["values"] += values
+        if since is not None:
+            stats["longest_ms"] = max(stats["longest_ms"], (now - since) * 1000.0)
+        span = now - stats["since"]
+        if span >= _SEND_STATS_INTERVAL_S:
+            logger.info(
+                f"Browser updates, last {span:.0f} s: {stats['messages']} tag_update messages "
+                f"({stats['values']} values) to {len(self._subscribers)} browser(s); longest "
+                f"wait from a value arriving to its send {stats['longest_ms']:.0f} ms")
+            self._send_stats = {"since": now, "messages": 0, "values": 0, "longest_ms": 0.0}
 
     def _broadcast(self, msg: dict):
         """Send a message to all subscribed WebSocket clients.
 
         QueueFull handling is critical: if a slow or disconnected client can't
         keep up, we drop its messages rather than blocking the entire engine.
-        After 50 consecutive dropped messages, we remove the subscriber entirely
+        After 10 consecutive dropped messages, we close the client entirely
         to prevent a dead client from consuming resources indefinitely.
         """
         dead_queues: list[asyncio.Queue] = []
@@ -509,9 +765,19 @@ class TagEngine:
                 q._drop_count += 1  # type: ignore[attr-defined]
                 if q._drop_count >= 10:  # type: ignore[attr-defined]
                     dead_queues.append(q)
-                    logger.warning("Removing unresponsive WebSocket subscriber (10 consecutive drops)")
+                    logger.warning(
+                        "Closing a WebSocket client that is too slow to keep up "
+                        "(10 messages dropped); the browser will reconnect"
+                    )
+            else:
+                q._drop_count = 0  # type: ignore[attr-defined]
         for q in dead_queues:
             self._subscribers.remove(q)
+            # Empty its queue and leave only the close request, so the connection
+            # closes and the browser reconnects to a fresh snapshot.
+            while not q.empty():
+                q.get_nowait()
+            q.put_nowait(CLOSE_SLOW_CLIENT)
 
     def subscribe(self) -> asyncio.Queue:
         """Publish-subscribe (pub/sub) pattern: each WebSocket client subscribes by
@@ -519,7 +785,7 @@ class TagEngine:
         and each client reads from its own queue. This is more efficient than
         polling — clients get updates instantly without repeatedly asking "anything new?"
         """
-        q: asyncio.Queue = asyncio.Queue(maxsize=50)
+        q: asyncio.Queue = asyncio.Queue(maxsize=_CLIENT_QUEUE_SIZE)
         self._subscribers.append(q)
         return q
 
@@ -559,14 +825,23 @@ class TagEngine:
         return TagValue(tag_id=0, name=name, value=value, data_type=data_type)
 
     async def reload(self, session: AsyncSession):
-        """Reload all tags from the database (e.g. after a project load/switch)."""
+        """Reload all tags from the database (e.g. after a project load/switch), and
+        restart the data source drivers so the old project's connections close and
+        the new project's data sources connect."""
+        dm = self._driver_manager
+        if dm is not None and hasattr(dm, "disconnect_all"):
+            await dm.disconnect_all()
         await self.stop_simulation()
         self._tags.clear()
         self._values.clear()
         self._sim_configs.clear()
         self._snapshot_cache = None
-        self._poll_tags = None
+        self._pending_broadcasts = {}
         await self.load_tags(session)
+        self._tags_changed()
+        if dm is not None and hasattr(dm, "load_and_connect"):
+            await dm.load_and_connect(session)
+            await self.load_datasource_meta(session)
         await self.start_simulation()
         # Push full snapshot to all WebSocket subscribers
         snapshot = self.get_all_values()
@@ -576,6 +851,10 @@ class TagEngine:
         if self._running:
             return
         self._running = True
+        self._send_event = asyncio.Event()
+        if self._pending_broadcasts:
+            self._send_event.set()
+        self._send_task = asyncio.create_task(self._send_loop())
         self._sim_task = asyncio.create_task(self._simulation_loop())
         if self._driver_manager:
             self._poll_task = asyncio.create_task(self._polling_loop())
@@ -584,7 +863,7 @@ class TagEngine:
 
     async def stop_simulation(self):
         self._running = False
-        for task in [self._sim_task, self._poll_task, self._persist_task]:
+        for task in [self._send_task, self._sim_task, self._poll_task, self._persist_task]:
             if task:
                 task.cancel()
                 try:
@@ -594,6 +873,7 @@ class TagEngine:
                     pass
                 except Exception:
                     logger.debug("Error during shutdown task cleanup", exc_info=True)
+        self._send_event = None
         # Flush any remaining dirty persisted values on shutdown
         await self._flush_persisted_values()
 
@@ -609,6 +889,7 @@ class TagEngine:
         interval = settings.ws_update_interval_ms / 1000.0
         while self._running:
             changed = {}
+            now = datetime.now(timezone.utc)
             elapsed = time.time() - self._start_time
             for name, tag in self._tags.items():
                 if not tag.simulation_enabled or not tag.simulation_behavior:
@@ -620,8 +901,8 @@ class TagEngine:
                 new_val = self._compute_sim_value(tag.simulation_behavior, config, elapsed, tv)
                 if new_val is not None and new_val != tv.value:
                     tv.value = new_val
-                    tv.timestamp = datetime.now(timezone.utc)
-                    changed[name] = tv.to_dict()
+                    tv.timestamp = now
+                    self._record_change(name, tv)
 
             # Compute system tag values and include any changes
             for sdef in SYSTEM_TAG_DEFS:
@@ -632,49 +913,42 @@ class TagEngine:
                     changed[sname] = tv.to_dict()
                     self._last_system_broadcast[sname] = cur_value
 
-            # Drain any coalesced individual tag writes into this cycle's broadcast
-            if self._pending_broadcasts:
-                changed.update(self._pending_broadcasts)
-                self._pending_broadcasts = {}
-
+            # System tags go out with the next send, like every other change
             if changed:
-                self._invalidate_snapshot()
-                self._broadcast({"type": "tag_update", "data": changed})
+                self._pending_broadcasts.update(changed)
+                if self._send_event is not None:
+                    self._send_event.set()
 
             # asyncio.sleep yields control back to the event loop, allowing other
             # async tasks (WebSocket handlers, HTTP requests) to run between cycles
             await asyncio.sleep(interval)
 
     async def _polling_loop(self):
-        """Poll connected data source drivers (OPC-UA, Modbus, EtherNet/IP, MQTT)
-        for real hardware tag values. Runs every ws_update_interval_ms alongside
-        the simulation loop.
+        """Poll the data sources whose drivers don't push values (Modbus, EtherNet/IP)
+        every ws_update_interval_ms, and watch every data source's connection.
 
-        Deadband filtering: for numeric values, ignores changes smaller than the
-        configured threshold. This reduces noise from sensor jitter (e.g., a
-        temperature reading flickering between 72.01 and 72.02 won't trigger updates).
+        Polled values go through ingest(), the same path pushed values take, so
+        deadband and quality rules live in one place and changes reach the browser
+        through the send window instead of waiting for a cycle.
         """
         from app.core.config import settings
         interval = settings.ws_update_interval_ms / 1000.0
         while self._running:
             ds_tags = self._build_poll_tags()
 
-            changed = {}
             for ds_id, tag_list in ds_tags.items():
                 driver = self._driver_manager.get_driver(ds_id)
                 if not driver:
                     continue
                 if not driver.connected:
-                    # Driver lost connection — trigger reconnection if not already running
+                    # Lost connection: retry (drivers that recover on their own are
+                    # left alone by the manager) and show the tags as bad
                     self._driver_manager.trigger_reconnect(ds_id)
-                    # Mark affected tags as bad quality so the UI shows stale data
-                    for tag_name, _ in tag_list:
-                        tv = self._values.get(tag_name)
-                        if tv and tv.quality != "bad":
-                            tv.quality = "bad"
-                            changed[tag_name] = tv.to_dict()
+                    self._mark_source_quality(ds_id, "bad")
                     continue
-                addresses = [addr for _, addr in tag_list]
+                if driver.pushes_values:
+                    continue
+                addresses = list(self._address_index.get(ds_id, {}))
                 try:
                     values = await driver.read_tags(addresses)
                 except Exception as e:
@@ -686,28 +960,9 @@ class TagEngine:
                 # (e.g. consecutive failures), trigger reconnect on next cycle
                 if not driver.connected:
                     continue
-                for tag_name, addr in tag_list:
-                    if addr not in values or values[addr] is None:
-                        continue
-                    tv = self._values.get(tag_name)
-                    if tv is None:
-                        continue
-                    new_val = values[addr]
-                    # Apply deadband for numeric values to reduce noise
-                    tag = self._tags.get(tag_name)
-                    if (tag and tag.deadband and isinstance(new_val, (int, float))
-                            and isinstance(tv.value, (int, float))):
-                        if abs(new_val - tv.value) < tag.deadband:
-                            continue
-                    if new_val != tv.value:
-                        tv.value = new_val
-                        tv.timestamp = datetime.now(timezone.utc)
-                        tv.quality = "good"
-                        changed[tag_name] = tv.to_dict()
-
-            if changed:
-                self._invalidate_snapshot()
-                self._broadcast({"type": "tag_update", "data": changed})
+                self.ingest(ds_id, [
+                    (addr, value, "good") for addr, value in values.items() if value is not None
+                ])
 
             # Broadcast datasource status changes
             self._check_datasource_status_changes()
@@ -738,7 +993,7 @@ class TagEngine:
         self._tags.pop(tag_name, None)
         self._values.pop(tag_name, None)
         self._sim_configs.pop(tag_name, None)
-        self._poll_tags = None  # invalidate cached poll list
+        self._tags_changed()
         self._invalidate_snapshot()
 
     def _compute_sim_value(

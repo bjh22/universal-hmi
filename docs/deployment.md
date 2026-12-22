@@ -202,7 +202,7 @@ After installation on either platform, verify that everything is working:
 1. **Open a browser** on the panel PC and navigate to `http://localhost:8080`
 2. **Log in** with the default credentials: username `admin`, password `admin`
 3. **Check the connection** — no red "Connection Lost" bar should show under the header (that bar means the live data link between the browser and the server is down)
-4. **Verify tag data** — navigate to the Dashboard and confirm simulated tag values are updating every 500ms
+4. **Verify tag data** — navigate to the Dashboard and confirm simulated tag values are updating (twice a second by default)
 
 To access the HMI from another machine on the network, use the panel PC's IP address instead of `localhost` (e.g., `http://192.168.1.100:8080`). Multiple browsers can connect simultaneously.
 
@@ -364,7 +364,8 @@ For production panel PC deployments, review these settings in the `.env` file at
 | `HMI_PORT` | `8080` (default) — change if needed, and update firewall rules accordingly |
 | `HMI_ACCESS_TOKEN_EXPIRE_MINUTES` | `480` (8 hours) — adjust to match your shift length |
 | `HMI_AUTO_LOGOUT_MINUTES` | `30` (default) — minutes of inactivity before the browser auto-logs out the user |
-| `HMI_WS_UPDATE_INTERVAL_MS` | `500` (twice per second) — lower for faster updates, higher to reduce CPU load on low-power devices |
+| `HMI_WS_UPDATE_INTERVAL_MS` | `500` (twice per second) — how often simulated tags change and Modbus/EtherNet/IP sources are read. OPC-UA values arrive by subscription and don't use it |
+| `HMI_WS_SEND_WINDOW_MS` | `50` — how long the server collects changes before sending them to the browsers in one message. Raise to `100` on a slow touch panel or Raspberry Pi |
 | `HMI_TREND_RETENTION_DAYS` | `90` — increase for longer history, but monitor disk usage on devices with limited storage |
 | `HMI_AUDIT_RETENTION_DAYS` / `HMI_ALARM_RETENTION_DAYS` | `365` — days of audit trail and alarm history to keep |
 | `HMI_PROJECTS_DIR` | Set to the path of a cloned git repo to share projects between engineers (e.g., `/opt/hmi-projects`). If not set, projects are stored locally in the `projects/` directory |

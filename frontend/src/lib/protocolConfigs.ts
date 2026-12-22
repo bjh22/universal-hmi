@@ -11,7 +11,8 @@ export const PROTOCOL_CONFIGS: Record<ProtocolType, { label: string; fields: Pro
   opcua: {
     label: 'OPC-UA',
     fields: [
-      { key: 'endpoint', label: 'Endpoint URL', type: 'text', placeholder: 'opc.tcp://localhost:4840' },
+      { key: 'endpoint', label: 'PLC Address', type: 'text', placeholder: '192.168.1.10' },
+      { key: 'port', label: 'Port', type: 'number', placeholder: '4840' },
       { key: 'security_policy', label: 'Security Policy', type: 'text', placeholder: 'None' },
       { key: 'security_mode', label: 'Security Mode', type: 'text', placeholder: 'None' },
       { key: 'username', label: 'Username', type: 'text' },

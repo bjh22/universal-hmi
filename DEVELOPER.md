@@ -1314,8 +1314,8 @@ App.tsx (the root of the application)
 
 ### How live tag values get to the screen
 
-1. The backend `TagEngine` reads tag values from PLCs every 500ms
-2. Only changed values are sent to connected browsers via WebSocket (similar to change-of-state updates)
+1. OPC-UA PLCs push changed values to the backend through subscriptions (about every 100 ms); Modbus and EtherNet/IP sources are read every 500 ms
+2. The `TagEngine` collects changes for 50 ms and sends only the changed values to connected browsers via WebSocket (similar to change-of-state updates)
 3. The `useWebSocket` hook merges these updates into the in-memory tag value store
 4. Widgets automatically re-render when their bound tag value changes
 
@@ -1388,7 +1388,7 @@ await session.commit()
 
 ### Background services
 
-Long-running tasks (like the tag engine's 500ms polling loop or the trend service's data sampling) follow this pattern — similar to a cyclic task in a PLC:
+Long-running tasks (like the tag engine's 500ms simulation loop or the trend service's data sampling) follow this pattern — similar to a cyclic task in a PLC:
 
 ```python
 class MyService:

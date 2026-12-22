@@ -20,7 +20,7 @@ The system is designed to run **fully offline** with no internet dependency — 
 |-------|-----------|-----------|
 | Browser UI | React + TypeScript + Vite | The operator-facing interface that runs in a web browser. React builds the UI from reusable components (widgets, pages). TypeScript adds type safety. Vite is the build tool that compiles everything for production. |
 | UI Styling | Tailwind CSS | Utility-based styling with built-in light and dark themes; the buttons, dialogs and tables are the project's own components |
-| Live Data | WebSocket (via FastAPI) | Pushes tag value updates from the server to the browser in real time (500ms cycle), similar to how a traditional HMI polls a PLC |
+| Live Data | WebSocket (via FastAPI) | Pushes tag value changes from the server to the browser as they happen (batched every 50 ms); OPC-UA values come from the PLC by subscription |
 | Server | Python 3.10+ (deployment packages bundle 3.11) / FastAPI | The backend server that talks to PLCs, processes alarms, logs trends, and serves the API. FastAPI is a modern Python web framework. |
 | OPC UA Driver | asyncua (opcua-asyncio) | Connects to OPC UA servers (CODESYS, Beckhoff, Siemens, B&R, etc.) |
 | EtherNet/IP Driver | pycomm3 | Connects to Allen-Bradley PLCs (MicroLogix, CompactLogix, ControlLogix) via EtherNet/IP (CIP) |
@@ -396,7 +396,7 @@ The system provides a set of **built-in system tags** that are always available 
 **Precondition**: Machine is running with a good configuration that should be saved
 **Flow**:
 1. Supervisor navigates to Jobs → Job Editor tab
-2. Taps "Upload from Machine" — system reads the current values of all tags in the upload set (FR-JOB-04)
+2. Taps "Capture from Machine" — system reads the current values of all tags in the upload set (FR-JOB-04)
 3. Parameter table auto-fills with the live machine values
 4. Supervisor enters a job name ("Product-A Optimized") and description, reviews the captured values
 5. Saves the job — system stores it as a new job with version 1

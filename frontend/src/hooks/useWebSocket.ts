@@ -21,6 +21,37 @@ interface WSMessage {
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 
+// ─── Update timing (diagnostics) ───
+// Every 30 s the browser console gets one line saying how long tag values took
+// from the moment the server stored them to their arrival here, so a slow screen
+// can be traced to the PLC, the server or the browser. The server stamps each
+// value with its own clock, so on another computer the figures include any
+// difference between the two clocks.
+const UPDATE_STATS_INTERVAL_MS = 30_000;
+const updateStats = { since: 0, messages: 0, values: 0, totalAgeMs: 0, longestMs: 0 };
+
+export function noteUpdateAge(data: Record<string, TagValue>, now: number = Date.now()): void {
+  if (!updateStats.since) updateStats.since = now;
+  updateStats.messages += 1;
+  for (const key in data) {
+    const stamped = Date.parse(data[key].timestamp);
+    if (Number.isNaN(stamped)) continue;
+    const age = Math.max(0, now - stamped);
+    updateStats.values += 1;
+    updateStats.totalAgeMs += age;
+    updateStats.longestMs = Math.max(updateStats.longestMs, age);
+  }
+  const span = now - updateStats.since;
+  if (span >= UPDATE_STATS_INTERVAL_MS && updateStats.values > 0) {
+    console.info(
+      `[HMI] tag updates, last ${Math.round(span / 1000)} s: ${updateStats.messages} messages, ` +
+      `${updateStats.values} values, arriving on average ${Math.round(updateStats.totalAgeMs / updateStats.values)} ms ` +
+      `after the server stored them (longest ${Math.round(updateStats.longestMs)} ms)`,
+    );
+    Object.assign(updateStats, { since: now, messages: 0, values: 0, totalAgeMs: 0, longestMs: 0 });
+  }
+}
+
 export function useWebSocket() {
   // useState vs useRef — a key React distinction:
   //   - useState triggers a re-render when its value changes. We use it for tagValues,
@@ -79,6 +110,7 @@ export function useWebSocket() {
       //   - keepalive: periodic ping to prevent the connection from timing out
       if (msg.type === 'snapshot' || msg.type === 'tag_update') {
         const data = msg.data as Record<string, TagValue>;
+        if (msg.type === 'tag_update') noteUpdateAge(data);
         // Merge new values into previous state, but only create a new object
         // if something actually changed. On low-end hardware, avoiding unnecessary
         // object spreads reduces GC pressure significantly when most tags are stable.

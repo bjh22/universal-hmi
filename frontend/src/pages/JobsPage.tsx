@@ -605,7 +605,7 @@ function HistoryDialog({ jobId, jobName, onRestore, onClose }: {
   );
 }
 
-// ─── Upload from Machine Dialog ───
+// ─── Capture from Machine Dialog ───
 function UploadDialog({ tags, onClose, onUploaded }: {
   tags: Tag[];
   onClose: () => void;
